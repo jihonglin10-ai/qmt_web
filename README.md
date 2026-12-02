@@ -1,9 +1,24 @@
+<div align="center">
+
 # QuantPulse · 量化研究终端
 
-把国信 iQuant（迅投 QMT）这类"专业但小众"的量化平台能力，做成一个浏览器里就能用的网站：
-**本地数据直读 / 免费在线源 → 因子挖掘与检验 → 成本后组合回测 → 自配 AI 帮你写策略**。
+**把「专业但小众」的量化平台，做成浏览器里就能用的一个网站。**
 
-全部功能跑在本机，数据不出本地；前端零构建链（原生 ES Module + Canvas 自绘图表），
+本地 DAT 直读 / 免费在线源 → 因子挖掘与检验 → 成本后组合回测 → 自配 AI 写策略
+
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.110%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![pandas](https://img.shields.io/badge/pandas-2.x-150458?logo=pandas&logoColor=white)](https://pandas.pydata.org/)
+[![MySQL](https://img.shields.io/badge/MySQL-8.0%2B%20%7C%20SQLite-4479A1?logo=mysql&logoColor=white)](#二用-mysql可选)
+[![License](https://img.shields.io/badge/License-MIT-22c55e)](LICENSE)
+[![零构建链](https://img.shields.io/badge/frontend-zero%20build-a855f7)](#七目录结构)
+[![本地优先](https://img.shields.io/badge/data-stays%20local-06b6d4)](#五多用户隔离v11)
+
+<sub>全部功能跑在本机 · 数据不出本地 · 游客模式免注册可用 · 前端零构建链（原生 ES Module + Canvas 自绘）</sub>
+
+<img src="docs/screenshots/02-dashboard.png" width="880" alt="QuantPulse 总览页">
+
+</div>
 
 > ### ⚠️ 这是研究工具，不是投资建议
 >
@@ -17,10 +32,75 @@
 >
 > 数据来源是公开免费接口，可能变更、限流或数据有误；**数据正确性不由本项目保证**。
 > 本项目按 MIT 协议「按现状」提供，不附带任何担保。
-后端 FastAPI + pandas，单进程即可承载。
 
-**v1.1 的三件新事**：① 免费在线数据源（东财 / 搜狐，不装 iQuant 也能用）；
-② 账号体系与**多用户数据隔离**；③ 数据库支持 **MySQL**（SQLite 仍可一键切换）。
+---
+
+## 目录
+
+| 章节 | 你会看到 |
+| :--- | :--- |
+| [它是怎么跑起来的](#它是怎么跑起来的) | 一张架构图看懂数据流向 |
+| [一、快速开始](#一快速开始) | 三条命令跑起来，30 秒进入终端 |
+| [二、用 MySQL](#二用-mysql可选) | 建库建表、连接配置、SQLite 迁移 |
+| [三、数据从哪来](#三数据从哪来) | 免费在线源、iQuant DAT 直读、CSV 上传 |
+| [四、五个页面在做什么](#四五个页面在做什么) | 总览 / 数据仓库 / 因子实验室 / 回测台 / AI 助手 |
+| [五、多用户隔离](#五多用户隔离v11) | 每个账号的数据互不可见，怎么保证的 |
+| [五之二、游客模式](#五之二游客模式v111) | 不注册也能用全部功能，数据到期自动清 |
+| [六、表达式语言速查](#六表达式语言速查) | 因子表达式怎么写，算子全表 |
+| [七、目录结构](#七目录结构) | 每个文件负责什么 |
+| [八、DAT 二进制格式](#八dat-二进制格式) | 国信本地数据文件结构 |
+| [九、自检脚本](#九自检脚本) | 四个脚本，改完代码跑一遍 |
+| [十、已知限制](#十已知限制) | **上线前必读**：偏差、口径、假设 |
+| [十一、下一步](#十一下一步可以做什么) | 项目还能往哪走 |
+
+> 后端实现细节（连接池、表达式 AST 白名单、回测四条铁律、安全矩阵）单独放在
+> **[BACKEND.md](BACKEND.md)**，这里只讲「怎么用」。
+
+---
+
+## 它是怎么跑起来的
+
+```mermaid
+flowchart LR
+    subgraph SRC["数据入口"]
+        A1["国信 DAT<br/>本地二进制"]
+        A2["免费在线源<br/>东财 / 搜狐"]
+        A3["CSV<br/>自有数据"]
+    end
+
+    subgraph ENG["引擎层 Python"]
+        B1["数据装载<br/>统一为 Panel"]
+        B2["表达式引擎<br/>AST 白名单"]
+        B3["因子评估<br/>Rank IC / NW-t"]
+        B4["组合回测<br/>T 收盘 → T+1 开盘"]
+    end
+
+    subgraph STO["数据层"]
+        C1[("MySQL / SQLite<br/>账号·数据集·因子·回测")]
+        C2["storage/<br/>DAT 缓存·加密密钥"]
+    end
+
+    subgraph UI["界面 零构建链"]
+        D1["原生 ES Module"]
+        D2["Canvas 自绘图表"]
+    end
+
+    A1 & A2 & A3 --> B1
+    B1 --> B2 --> B3 --> B4
+    B1 <-.-> C2
+    B2 & B3 & B4 <-.-> C1
+    B3 & B4 --> D2
+    C1 <-.-> D1
+    D1 --> D2
+
+    style B1 fill:#0ea5e9,color:#ffffff
+    style B2 fill:#8b5cf6,color:#ffffff
+    style B3 fill:#ec4899,color:#ffffff
+    style B4 fill:#f59e0b,color:#ffffff
+```
+
+一句话：**数据进来先归一成一张面板，之后所有计算都在这张面板上做**。
+因子表达式不会碰原始文件，回测也不会——它们只读面板，所以不同数据源的行为完全一致。
 
 ---
 
@@ -233,11 +313,13 @@ mysql -u quantpulse -p quantpulse < users.sql
 
 ---
 
-## 四、四个页面在做什么
+## 四、五个页面在做什么
 
 ### 1. 总览 DASHBOARD
 数据集状态、全市场成交额走势、数据口径说明（复权方式、区间、行数、解析失败数）、
 因子库速览。**"数据口径"卡片是给自己看的护栏**：回测结论能不能信，先看这里。
+
+<img src="docs/screenshots/02-dashboard.png" width="820" alt="总览页">
 
 ### 2. 数据仓库 DATA VAULT
 
@@ -245,6 +327,8 @@ mysql -u quantpulse -p quantpulse < users.sql
 （来源标签、复权口径、体积、设为当前、删除）。
 
 ### 3. 因子实验室 FACTOR LAB
+
+<img src="docs/screenshots/03-factor-lab.png" width="820" alt="因子实验室">
 
 - **表达式构建器**：写一行表达式（如 `-DELTA(close,20)/DELAY(close,20)`），
   校验语法、试算、存入因子库。
@@ -259,10 +343,12 @@ mysql -u quantpulse -p quantpulse < users.sql
 | Rank IC | 逐日 Spearman 相关，**先按可交易掩码过滤再排序** |
 | NW-t | Newey-West 修正，滞后 2×horizon（IC 序列自相关很重，普通 t 会虚高） |
 | 去通胀 t | `NW-t − E[max t \| N]`，N = 本轮试过的因子数。**这个才是过拟合护栏** |
-| 可交易掩码 | 价 ≥ 1 元、20 日均额 ≥ 2000 万、K 线 ≥ 240 根（代理上市满一年） |
+| 可交易掩码 | 价 ≥ 1 元、20 日均额 ≥ 1000 万、K 线 ≥ 60 根（中性默认档） |
 | forward return | T 收盘信号 → T+1 开盘买入 → T+1+h 开盘卖出 |
 
 ### 4. 回测工作台 BACKTEST
+
+<img src="docs/screenshots/04-backtest.png" width="820" alt="回测工作台">
 
 参数面板覆盖：资金 / 持仓数 / 调仓间隔 / 持仓上限 / 权重方式（等权、按分数、逆波动）/
 交易成本（佣金、印花税、滑点）/ 风控（止损、止盈、移动止盈）/ 可交易过滤 /
@@ -281,6 +367,8 @@ mysql -u quantpulse -p quantpulse < users.sql
 - 换手率按**成交额**统计，不是按笔数估算。
 
 ### 5. AI 助手 AI COPILOT
+
+<img src="docs/screenshots/05-ai.png" width="820" alt="AI 助手">
 
 填入任意 OpenAI 兼容服务商的 `base_url / model / api_key`（内置 OpenAI、DeepSeek、
 Moonshot、通义千问、智谱 GLM、本地 Ollama 六个预设），就能：
@@ -336,6 +424,8 @@ export QP_ALLOW_REGISTER=false
 
 登录页多了一个「⚡ 游客体验 · 无需注册」按钮。点下去**直接进主界面，
 功能与注册用户完全一致**——建数据集、挖因子、跑回测、配 AI，一个都不少。
+
+<img src="docs/screenshots/01-login.png" width="820" alt="登录页：游客体验入口">
 
 ### 做法：一次性临时账号，不是共用 demo 号
 
@@ -576,3 +666,39 @@ python scripts/diag_bt_exec.py
 - 因子正交化 / 行业中性化（需要行业分类数据）
 - 组合层风险模型（协方差估计 + 风险预算）
 - 参数寻优（网格 / 贝叶斯），但要**先解决多重检验问题**，否则只是批量过拟合
+
+---
+
+<div align="center">
+
+### 为什么要做这个
+
+国信 iQuant、迅投 QMT 这类平台能力很强，但**必须装在 Windows 上、绑定券商、写 Python 脚本**，
+中间隔着一整套专业门槛。而大部分人的真实需求其实只有三步：
+**拿自己的数据 → 试一个想法 → 看看扣完成本还剩多少**。
+
+QuantPulse 就是把这三步搬到浏览器里。不联券商、不下单、不碰你的钱，
+只做研究。数据留在你自己的机器上。
+
+</div>
+
+| 这件事 | 谁来做 |
+| :--- | :--- |
+| 数据解析、缓存、口径统一 | 本地引擎 |
+| 因子计算、IC 检验、过拟合惩罚 | 本地引擎（**AI 不参与计算**） |
+| 组合回测、成本建模、成交撮合 | 本地引擎（T+1 开盘，无未来函数） |
+| 「把想法翻译成表达式」 | 你配的 AI（可选，也可自己手写） |
+| 判断结论能不能用 | **你自己** |
+
+---
+
+<div align="center">
+
+**[⬆ 回到顶部](#quantpulse--量化研究终端)** ·
+[MIT License](LICENSE) ·
+[后端细节](BACKEND.md) ·
+[参与贡献](CONTRIBUTING.md)
+
+<sub>本项目仅供研究与学习使用，不构成投资建议。</sub>
+
+</div>
