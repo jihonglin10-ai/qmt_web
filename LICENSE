@@ -1,0 +1,35 @@
+MIT License
+
+Copyright (c) 2026 QuantPulse contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+## 额外声明（非许可证条款的一部分，但请一并阅读）
+
+本软件是**量化研究工具**，不构成投资建议，不包含任何盈利策略。
+使用者需自行承担以下风险：
+
+1. **回测≠实盘**。撮合模型是简化实现（T 收盘信号 → T+1 开盘成交、单边费用、
+   滑点假设），不覆盖涨跌停无法成交、流动性冲击、极端行情跳空等真实约束。
+2. **数据可靠性**。在线数据源为公开免费接口，可能变更、限流或返回错误数据；
+   前复权因子由分红事件自算，与官方数据存在差异。**数据正确性不作保证**。
+3. **AI 生成内容**。AI 只负责写表达式，其结果同样未经证实，必须自行回测验证。
+4. **合规责任**。用于实盘时须遵守所在地证券法规与开户券商规定，风险自负。

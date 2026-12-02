@@ -1,0 +1,23 @@
+# 统一换行符，避免 Windows 开发者的 CRLF 污染整个仓库
+* text=auto eol=lf
+
+# Python / JS / CSS / HTML 一律 LF
+*.py   text eol=lf
+*.js   text eol=lf
+*.css  text eol=lf
+*.html text eol=lf
+*.md   text eol=lf
+*.json text eol=lf
+*.sql  text eol=lf
+*.txt  text eol=lf
+*.example text eol=lf
+
+# 这些是二进制，别让 git 尝试转换
+*.parquet binary
+*.png     binary
+*.jpg     binary
+*.ico     binary
+*.svg     text eol=lf
+
+# 语言统计：把前端资源标记为文档，避免影响 GitHub 的语言占比
+app/static/** linguist-vendored=false

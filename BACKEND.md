@@ -1,0 +1,265 @@
+# QuantPulse 后端说明书
+
+> 面向要改后端或排查线上问题的人。每条结论都有对应的实测命令，不是照抄代码注释。
+> 版本 v1.1.0 · 后端 6623 行 · 42 个 API 端点 · 7 张表
+
+---
+
+## 一、架构总览
+
+```
+run.py                    启动入口（解析 --db/--mysql-*，写 os.environ，再 import app）
+└─ app/main.py             FastAPI 实例 + lifespan（建表/恢复任务/起游客清理线程）
+   ├─ app/config.py        配置（.env → env → 命令行 三级，普通类 + validate()）
+   ├─ app/api/routes.py    1058 行，全部 HTTP 端点（42 个）
+   ├─ app/tasks.py         线程池任务执行器（max_workers=3）
+   └─ app/core/            业务内核，无 HTTP 依赖，可单独 import 测试
+      ├─ db.py       1062   连接池 + 全部 SQL（含 DDL，SQLite/MySQL 双后端）
+      ├─ dataset.py   785   导入（DAT/CSV/在线）、面板读取、克隆、缓存
+      ├─ expression.py 656  AST 白名单表达式引擎 + 40 个算子
+      ├─ datasource.py 648  东财/搜狐/腾讯三个免费源 + 前复权自算
+      ├─ backtest.py  449   撮合引擎（T 收盘信号 → T+1 开盘成交）
+      ├─ evaluate.py  374   IC / 分层 / 显著性
+      ├─ dat_reader.py 361  iQuant DAT 二进制解析（72B 头 + N×64B 记录）
+      ├─ auth.py      267   JWT 手写实现 + PBKDF2
+      ├─ ai.py        267   OpenAI 兼容协议客户端（限流/重试/JSON 修复）
+      ├─ guest.py     191   游客开通/回收/清理线程
+      └─ crypto.py     45   Fernet 对称加密（AI key 落库）
+```
+
+**分层原则**：`core/` 里没有任何 `HTTPException`、不读 `request`。
+好处是 `scripts/check_*.py` 可以直接 `from app.core import db` 做单元级断言，
+不必起服务。
+
+---
+
+## 二、启动链路（时序有坑，改代码必读）
+
+`app/config.py` 里的 `Settings` 是**普通类不是 dataclass**，字段在模块导入那一瞬间就求值完毕。
+所以命令行参数**必须在 `import app.config` 之前**写进 `os.environ`：
+
+```python
+# run.py 的正确顺序（反了就永远是默认值）
+def apply_cli_env(args):        # 1. 先写环境变量
+    os.environ["QP_DB_BACKEND"] = args.db
+    ...
+apply_cli_env(args)             # 2. 再 import
+from app.main import app        # 3. 此时 Settings 才读到
+```
+
+配置来源分四级，`db_banner()` 会如实打印当前值来自哪一级：
+**命令行 > shell 环境变量 > `.env` > 代码默认值**
+
+`.env` 解析是极简实现（`_load_env_file()`）：
+- 行内 `#` **不**当注释 —— 密码里可能就有 `#`
+- 已存在的环境变量优先，`.env` 只补位不覆盖
+
+启动横幅实测输出：
+
+```
+  数据库    mysql://root@localhost:3306/quantpulse    (来源 .env)
+  游客模式  开放（20 个 · 12h）
+```
+
+lifespan 里依次做四件事：`detect_backend` → `init_schema` → `recover_stale_tasks`
+→ `guest.start_sweeper()`。最后一步很关键：进程重启后，库里 `queued/running`
+的任务永远没人跑，`recover_stale_tasks()` 把它们标成 failed，否则前端会一直转圈。
+
+---
+
+## 三、数据库层
+
+### 双后端：SQLite / MySQL
+
+`db.py` 里唯一的分叉点是占位符：`?` → `%s`。**做法是把 SQL 里的 `?` 逐个替换，
+跳过引号内的**（`_to_mysql_placeholders()`），而不是写两套 SQL。
+
+MySQL 26.10 有两个坑已处理：
+- **`rows` 是保留字**（窗口函数 ROWS），`symbols` 表必须反引号 → `` `rows` ``
+- MySQL 的 `information_schema` 查表名必须带 `table_schema`，否则跨库串味
+
+### 连接池
+
+`_MySQLPool` 用 `LifoQueue(maxsize=8)`。`acquire()` 的三段逻辑：
+1. `get_nowait()` 有空闲直接拿
+2. 没到上限就新建连接
+3. **池满则 `get(timeout=30)` 阻塞等归还** —— 不报错、不抛异常
+
+第 3 点是刻意设计：宁可排队 30 秒，也不要给用户回 500。实测 40 并发请求
+（池只有 8）**全部 200，最慢 0.23s**，没有任何拒绝。
+
+### 表结构（7 张）
+
+| 表 | 关键字段 | 说明 |
+|---|---|---|
+| `users` | `id, username, pass_hash, role, created_at` | `role` = `user` / `guest`；`system` 是占位账号 |
+| `datasets` | `id, user_id, root, n_codes, n_rows, meta` | `root` 是落盘目录绝对路径 |
+| `symbols` | `dataset_id, code, \`rows\`, first_date` | **无 `user_id`**，归属靠 `JOIN datasets` 判定 |
+| `factors` | `id, user_id, name, expression, direction` | 每人独立一份，注册时种 14 个内置 |
+| `backtests` | `id, user_id, name, config, result` | `result` 是完整净值曲线 JSON |
+| `ai_configs` | `id, user_id, key_cipher, is_active` | key 存 **Fernet 密文**，列表接口永不回传明文 |
+| `tasks` | `id, user_id, kind, status, progress` | 异步任务，`kind` ∈ import/backtest/evaluate/ai_generate |
+
+### 隔离是写在 SQL 里的，不是靠调用方记得判断
+
+```python
+db.get_dataset(ds_id, user_id)   # 签名强制带 user_id
+# → SELECT * FROM datasets WHERE id=? AND user_id=?
+```
+
+漏传参数就查不到数据，而**不是**能查到。错的方向是安全的那一边。
+42 个端点里凡是碰用户资源的，全部走这个模式。
+
+---
+
+## 四、数据层
+
+### iQuant DAT 二进制
+
+72 字节头 + N×64 字节定长记录，字段顺序：
+
+```
+偏移 0  : date(uint32)   4  : open   *1000
+偏移 8  : high           12 : low    （均为 int32，价格 ×1000）
+偏移 16 : close          20 : amount （int64，低 32 位在前）
+偏移 24 : volume         28 : reserve
+```
+
+价格要 `/1000`。成交额 8 字节在 Windows 上必须按 `<ii`（低32在前）拼，
+用 `<q` 直接读会得到天文数字。
+
+### 三个免费源 + 前复权自算
+
+| 源 | 能力 | 用途 |
+|---|---|---|
+| 东方财富 `eastmoney` | 日/周/月 K，**支持前复权/后复权** | 因子与回测的主力 |
+| 搜狐 `sohu` | 只有不复权价 | 降级备用 |
+| 腾讯 `tencent` | 实时快照（含 pe/pb/市值） | 报价、盘前选股 |
+
+**东财字段顺序极易读错，务必对照原始 JSON**：
+`f51 日期, f52 开, f53 收, f54 高, f55 低, f56 量, f57 额` ——
+**开在前、收紧跟其后、高在收之后**。按 OHLC 直觉读会整行错位。
+
+搜狐落到的数据用东财 `RPT_SHAREBONUS_DET` 的分红送转事件自算复权因子，
+事件缓存 14 天。口径如实写进 `meta`，不假装是官方前复权。
+
+实测（`/api/sources/preview` 600000）：11 个字段齐全，`pct_chg=-1.59` 与
+`close=10.55` 自洽，未错位。
+
+---
+
+## 五、表达式引擎（安全边界在这一层）
+
+用户输入的因子表达式**不 eval**，走 AST 白名单：
+
+```
+parse → 校验每个节点类型 → 白名单比对算子名 → 才求值
+```
+
+实测拦截效果：
+
+| 输入 | 结果 |
+|---|---|
+| `close/DELAY(close,20)-1` | OK |
+| `TS_STD(close, 20)` | OK |
+| `ref(close,20)` | ERR 未知算子 ref（算子全大写） |
+| `__import__("os")` | **ERR 未知算子 \_\_import\_\_** |
+| `close +` | ERR 语法错误 |
+
+40 个算子里有几个容易踩的：
+- `DELAY` 才是滞后，不是 `REF`/`ref`
+- `_binop()` 支持「面板 ⊕ 标量」广播，除零转 NaN 不生 inf ——
+  这条是修 Amihud 因子时补的，此前 `amount / 1e8` 直接抛「需要面板数据」
+
+---
+
+## 六、回测引擎（四条铁律）
+
+代码开头就写明，改之前先读：
+
+1. **T 收盘算信号 → T+1 开盘成交**（`signal_shift=1`）。绝不允许用当日收益。
+2. 撮合价 = T+1 **开盘价**；停牌（无开盘）的委托**顺延**到下一个可交易日开盘补。
+3. **记账价 = 实际成交价**。用收盘价记会日频复利虚增 —— 实测虚高过 **433%**。
+4. 风控（止损/止盈/到期）用 **T 日收盘价**判断，**T+1 开盘执行**。
+
+两个接口，用途不同：
+
+| 接口 | 行为 | 实测耗时 |
+|---|---|---|
+| `POST /api/backtest/quick` | **同步**返回，不落库不建任务 | **0.25s**（近 250 日） |
+| `POST /api/backtest/run` | 异步任务，落 `backtests` 表 | 5 年区间约 10s |
+
+快速回测故意不存库 —— 调参会跑几十上百次，存了只会把表撑爆。
+
+实测说明（**为了不泄露任何有效策略，此处只给结构性观察，不给具体收益数字**）：
+
+同一因子在不同区间上的表现可能完全相反 —— 短窗口为正、长窗口为负是常见现象。
+这不是引擎 bug，而是单因子策略的属性：**换了区间结论就换**。
+所以任何"这个因子行不行"的判断，都必须标注回测区间才有意义。
+
+---
+
+## 七、异步任务
+
+`app/tasks.py` 只有 62 行。`ThreadPoolExecutor(max_workers=3)`。
+
+**为什么不用 Celery/Redis**：单机部署零运维；任务全是 pandas 运算，
+线程池能直接共享内存里已加载的面板缓存（约 450MB），换多进程反而要反复反序列化。
+
+任务通过 `/api/tasks/{id}` 轮询，状态机：`queued → running → done|failed`。
+失败时 `result` 里带 `traceback[-1500:]`，排查不用翻服务端日志。
+
+实测 6 个回测并发提交 + 20 个并发读：**提交 0.09s 全 200，读全 200，
+13 个任务全部 done，零 failed**。
+
+---
+
+## 八、安全
+
+| 面 | 做法 |
+|---|---|
+| 密码 | PBKDF2-HMAC-SHA256，**260,000 轮**，每账号独立 salt |
+| JWT | 手写 HS256，**先验签再解 JSON**，`hmac.compare_digest` 防时序侧信道 |
+| 密钥 | 首次启动生成 `storage/keys/jwt.key`，权限 600 |
+| 账号枚举 | 登录失败时「用户不存在」与「密码错误」返回**同一个 401** |
+| AI key | Fernet 加密落库（实测库里是 `gAAAAA...` 100 字符密文，非明文） |
+| 表达式 | AST 白名单，`__import__` 等一律拒 |
+| 路径穿越 | `_ds_dir()` 校验 `^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$` + `resolve().parent == DATA_DIR` |
+| 游客 | 单向密码门（随机原文算完哈希即丢弃）+ TTL + 三重配额 |
+
+---
+
+## 九、实测清单（可复现）
+
+```bash
+# 健康
+curl -s http://127.0.0.1:8899/api/health
+
+# 隔离回归（55 条断言，含越权 401/404）
+python scripts/check_auth_isolation.py
+
+# 游客回归（30+ 条断言）
+python -m scripts.check_guest
+
+# DDL 一致性（代码 MYSQL_DDL vs scripts/mysql_init.sql）
+python -m scripts.check_ddl_parity
+
+# 端到端（导入 → 因子评估 → 回测）
+python scripts/e2e_check.py
+```
+
+### 本轮实测结果汇总
+
+| 项目 | 结果 |
+|---|---|
+| API 端点 | 42 个（OpenAPI 实测，非代码估算） |
+| 未登录访问业务接口 | 401 |
+| 跨用户读 / 删 / 回测 | 全部 404 |
+| 因子表达式注入 `__import__` | 拒绝 |
+| 快速回测 | 0.25s |
+| 完整回测（5 年） | done，1212 净值点 |
+| 40 并发读（池 8） | 全 200，最慢 0.23s |
+| 6 并发回测提交 | 全 200，0.09s，13 任务全 done |
+| AI key 落库形态 | Fernet 密文，非明文 |
+| 两套回归 | 均 exit=0 全绿，跑完无残留 |
+| DDL 一致性 | 7 表，代码 `MYSQL_DDL` 与 `mysql_init.sql` 完全一致 |
