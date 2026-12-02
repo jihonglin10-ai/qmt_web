@@ -19,6 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pandas as pd  # noqa: E402
 
 from app.core import backtest as bt, dataset, expression  # noqa: E402
+from app.core.evaluate import (DEFAULT_MIN_AMOUNT, DEFAULT_MIN_LIST_DAYS,
+                               DEFAULT_MIN_PRICE)  # noqa: E402
 
 DS = "ds_d7c3ae4757b4"
 
@@ -53,9 +55,9 @@ def run(label: str, start=None, end=None, quiet=False, **kw) -> dict:
         fee_bps=kw.pop("fee_bps", 2.5),
         stamp_bps=kw.pop("stamp_bps", 5.0),
         slip_bps=kw.pop("slip_bps", 5.0),
-        min_amount=kw.pop("min_amount", 2e7),
-        min_price=kw.pop("min_price", 1.0),
-        min_list_days=kw.pop("min_list_days", 240),
+        min_amount=kw.pop("min_amount", DEFAULT_MIN_AMOUNT),
+        min_price=kw.pop("min_price", DEFAULT_MIN_PRICE),
+        min_list_days=kw.pop("min_list_days", DEFAULT_MIN_LIST_DAYS),
         **kw,
     )
     r = bt.run_backtest(panel, mats, cfg)

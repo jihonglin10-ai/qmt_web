@@ -20,7 +20,8 @@ import numpy as np
 import pandas as pd
 
 from .dataset import Panel
-from .evaluate import tradable_mask
+from .evaluate import (DEFAULT_MIN_AMOUNT, DEFAULT_MIN_LIST_DAYS,
+                       DEFAULT_MIN_PRICE, tradable_mask)
 
 
 @dataclass
@@ -57,9 +58,9 @@ class BacktestConfig:
     index_ma: int = 60
     index_scale: float = 0.5        # 指数在 MA 之下时的仓位系数
     max_position_pct: float = 1.0   # 单票最大权重上限
-    min_amount: float = 1e7         # 成交额下限（元）
-    min_price: float = 1.0
-    min_list_days: int = 60         # 上市满 N 个交易日
+    min_amount: float = DEFAULT_MIN_AMOUNT        # 成交额下限（元）
+    min_price: float = DEFAULT_MIN_PRICE
+    min_list_days: int = DEFAULT_MIN_LIST_DAYS    # 上市满 N 个交易日
     exclude_st: bool = True
 
 

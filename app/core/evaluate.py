@@ -21,15 +21,28 @@ from .dataset import Panel
 
 
 # --------------------------------------------------------------------------
+# 可交易掩码的默认档位（★ 单一来源）
+#   因子评估与组合回测必须用**同一套**掩码，否则会出现
+#   「IC 在 A 池子算出显著，回测在 B 池子跑」——两个环节的结论不可比。
+#   回测侧的 BacktestConfig 直接引用这三个常量，改这里一处即可。
+#   中性玩具档位：只为了让新用户点一下就有结果，不代表任何实盘口径。
+# --------------------------------------------------------------------------
+DEFAULT_MIN_PRICE: float = 1.0
+DEFAULT_MIN_AMOUNT: float = 1e7
+DEFAULT_MIN_LIST_DAYS: int = 60
+
+
+# --------------------------------------------------------------------------
 # 可交易掩码
 # --------------------------------------------------------------------------
-def tradable_mask(panel: Panel, min_price: float = 1.0,
-                  min_amount: float = 2e7, min_list_days: int = 240,
+def tradable_mask(panel: Panel, min_price: float = DEFAULT_MIN_PRICE,
+                  min_amount: float = DEFAULT_MIN_AMOUNT,
+                  min_list_days: int = DEFAULT_MIN_LIST_DAYS,
                   amount_window: int = 20) -> pd.DataFrame:
     """可交易宇宙掩码（逐日）。
 
     条件：价格 ≥ min_price、近 amount_window 日均成交额 ≥ min_amount、
-    有效交易记录 ≥ min_list_days（用 K 线根数代理「上市满一年」，比逐只查 OpenDate 快 50 倍）。
+    有效交易记录 ≥ min_list_days（用 K 线根数代理「上市满 N 个交易日」，比逐只查 OpenDate 快 50 倍）。
 
     Returns:
         bool DataFrame（与 panel.close 同形）

@@ -87,7 +87,9 @@ def main() -> None:
         score_weights=[w for _, w in EXPRS],
         score_directions=[1, 1, 1],
         fee_bps=0.0, stamp_bps=0.0, slip_bps=0.0,
-        min_amount=2e7, min_price=1.0, min_list_days=240,
+        min_amount=evaluate.DEFAULT_MIN_AMOUNT,
+        min_price=evaluate.DEFAULT_MIN_PRICE,
+        min_list_days=evaluate.DEFAULT_MIN_LIST_DAYS,
     )
     res = bt.run_backtest(panel, mats, cfg)
     m = res["metrics"]

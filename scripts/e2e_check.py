@@ -164,7 +164,9 @@ def main() -> None:
         ],
         "fee_bps": 2.5, "stamp_bps": 5.0, "slip_bps": 5.0,
         "stop_loss": 0.08, "take_profit": 0.0, "trailing_stop": 0.0,
-        "min_amount": 20000000, "min_price": 1.0, "min_list_days": 240,
+        # 中性玩具档位（与 app/core/evaluate.py 的 DEFAULT_* 一致）。
+        # 这是自检脚本的临时参数，不代表任何实盘口径。
+        "min_amount": 10000000, "min_price": 1.0, "min_list_days": 60,
     }
     r = _req("POST", "/backtest/run", bt_cfg)
     print("backtest task   :", r["task_id"])
