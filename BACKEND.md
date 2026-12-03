@@ -289,6 +289,38 @@ app/api/routes_live.py 交易域 23 个端点（与 routes.py 分开，便于审
 
 ---
 
+### 基准与归因（benchmark.py）
+
+```
+app/core/benchmark.py
+    list_benchmarks()          可选基准 + 本机是否可用
+    load_series(code)          本地 datadir 指数 DAT 优先 → 在线源兜底
+    attribution(nav, bench)    beta / alpha / IR / TE / 捕获率 / 归一曲线
+    yearly_compare / monthly_compare / daily_table   分段对照
+    diagnose(metrics, attr, yearly)                  把数字翻译成结论
+```
+
+三个必须保持的口径：
+
+1. **年化一律几何（复利）**。`attribution` 早期用 `(1+mean)^244-1` 算术口径，
+   与 `_metrics` 的复利年化并排显示时会出现两个"年化"（实测 -0.08% vs +1.77%），
+   用户一定对不上账。现已统一为 `prod(1+r)^(244/n)-1`。
+2. **alpha 的 t 值用 Newey-West（滞后 5）**。残差自相关（停牌/涨跌停/调仓聚集）
+   会让普通 OLS 标准误偏小，把噪声算成显著。
+3. **首期必须计入**。`resample().last().pct_change()` 会丢第一期；
+   现在在序列前补一个「区间首日净值」锚点，逐年/逐月都从第一期开始。
+   该实现集中在 `_period_returns`，`backtest._yearly_table/_monthly_table` 也复用它 ——
+   **避免"选了基准/没选基准"看到不同的月份数**。
+
+归因失败不影响回测：取不到基准时 `benchmark.enabled=False` + `reason`，
+`diagnosis` 仍会给出风险/频率/稳定性评价（不依赖基准）。
+
+实测（演示集 11 只票，2020-01 ~ 2023-12，基准沪深300）：
+beta=0.71、alpha 年化 +0.50%、t=0.07 → 判定「无显著 alpha」；
+逐年 4 年、逐月 48 条、逐日 970 条；截止日 2023-12-31 实际落到 2023-12-29（周日顺延）。
+
+---
+
 ## 十、实测清单（可复现）
 
 ```bash

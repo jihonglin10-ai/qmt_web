@@ -23,6 +23,7 @@ from ..config import settings
 from ..core import ai as ai_mod
 from ..core import auth as auth_mod
 from ..core import backtest as bt
+from ..core import benchmark as benchmark_mod
 from ..core import crypto, dataset, datasource, db, evaluate, expression
 from ..core import guest as guest_mod
 from ..core.auth import ADMIN, AUTH, MAYBE_AUTH, is_guest
@@ -789,6 +790,13 @@ def evaluate_factors(payload: dict = Body(...), user: dict = AUTH) -> dict:
 def _quick_bt_kwargs(payload: dict) -> dict:
     return {k: v for k, v in payload.items()
             if k in bt.BacktestConfig.__dataclass_fields__}
+
+
+@router.get("/benchmarks")
+def list_benchmarks(user: dict = AUTH) -> dict:
+    """可选业绩基准。`available=false` 表示本机取不到该指数数据。"""
+    return {"items": benchmark_mod.list_benchmarks(),
+            "default": benchmark_mod.DEFAULT_BENCHMARK}
 
 
 @router.post("/backtest/run")

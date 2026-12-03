@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from . import benchmark as benchmark_mod
 from .dataset import Panel
 from .evaluate import (DEFAULT_MIN_AMOUNT, DEFAULT_MIN_LIST_DAYS,
                        DEFAULT_MIN_PRICE, tradable_mask)
@@ -62,6 +63,9 @@ class BacktestConfig:
     min_price: float = DEFAULT_MIN_PRICE
     min_list_days: int = DEFAULT_MIN_LIST_DAYS    # 上市满 N 个交易日
     exclude_st: bool = True
+    # 业绩基准：用来把「beta 收益」和「真 alpha」分开。
+    # 留空 / "none" = 不做归因，只给绝对收益指标。
+    benchmark: str = "000300.SH"
 
 
 def _cost(buy_amount: float, sell_amount: float, cfg: BacktestConfig) -> float:
@@ -333,12 +337,24 @@ def run_backtest(panel: Panel, factors: list[pd.DataFrame], cfg: BacktestConfig,
     years = len(nav_s) / 244.0
     annual_turnover = turnover_rate / years if years > 0 else 0.0
 
+    # ---------- 基准与归因 ----------
+    # 放在最后算：先把策略自己的指标算完，基准取不到也不影响回测结果。
+    # 取不到基准时 benchmark["enabled"]=False 且带 reason，前端会显示原因。
+    metrics = _metrics(nav_s, trades, cfg, annual_turnover)
+    # 区间直接取净值序列的首尾 —— 比另传 start/end 更可靠，
+    # 因为面板可能已按 start/end 裁过，净值序列就是真实回测区间。
+    _d0 = str(nav_s.index[0])[:10] if len(nav_s) else None
+    _d1 = str(nav_s.index[-1])[:10] if len(nav_s) else None
+    bench = benchmark_mod.attach(nav_s, getattr(cfg, "benchmark", None),
+                                 start=_d0, end=_d1, metrics=metrics)
+
     return {
         "nav": [[d, round(v, 2)] for d, v in zip(nav_dates, nav_list)],
-        "metrics": _metrics(nav_s, trades, cfg, annual_turnover),
+        "metrics": metrics,
         "drawdown": _drawdown_curve(nav_s),
         "monthly": _monthly_table(nav_s),
         "yearly": _yearly_table(nav_s),
+        "benchmark": bench,
         "trades": trades[-400:],
         "n_trades": len(trades),
         "holdings_log": holdings_log,
@@ -440,21 +456,17 @@ def _drawdown_curve(nav: pd.Series) -> list:
 
 
 def _monthly_table(nav: pd.Series) -> list:
-    """月度收益表（热力图用）。"""
-    s = nav.copy()
-    s.index = pd.to_datetime(s.index)
-    m = s.resample("ME").last()
-    r = m.pct_change().dropna()
+    """月度收益表（热力图用）。
+
+    ★ 复用 benchmark 的周期口径：首期也计入（否则回测从 1 月开始的话，
+      第一个月永远看不到）。两处必须同一套实现，避免"选了基准/没选基准"
+      看到不同的月份数。
+    """
+    r = benchmark_mod._period_returns(nav, "ME")
     return [{"month": d.strftime("%Y-%m"), "ret": round(float(v), 4)}
             for d, v in r.items()]
 
 
 def _yearly_table(nav: pd.Series) -> dict:
-    s = nav.copy()
-    s.index = pd.to_datetime(s.index)
-    y = s.resample("YE").last()
-    r = y.pct_change().dropna()
-    out = {}
-    for d, v in r.items():
-        out[str(d.year)] = round(float(v), 4)
-    return out
+    r = benchmark_mod._period_returns(nav, "YE")
+    return {str(d.year): round(float(v), 4) for d, v in r.items()}

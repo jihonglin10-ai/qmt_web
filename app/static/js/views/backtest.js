@@ -3,6 +3,8 @@
    ========================================================================== */
 import { API, el, fmt, $, toastOk, toastErr, watchTask, download, toCSV, confirmDialog } from '../core.js';
 import { LineChart, BarChart, Heatmap, COLORS } from '../charts.js';
+import { renderVerdict, renderAttribution, renderYearly, renderMonthly, renderDaily }
+  from './backtest_bench.js';
 
 // 中性玩具默认值 —— 与后端 BacktestConfig 保持一致。
 // 只为了让新用户点一下就有结果，不代表任何人的实盘参数。
@@ -12,6 +14,8 @@ const DEFAULT_CFG = {
   stop_loss: 0, take_profit: 0, trailing_stop: 0, max_position_pct: 1.0,
   min_amount: 1e7, min_price: 1, min_list_days: 60,
   index_filter: false, index_code: '', index_ma: 60, index_scale: 0.5,
+  // 业绩基准：用来把 beta 收益和真 alpha 分开。留空 = 不做归因。
+  benchmark: '000300.SH',
 };
 
 export async function renderBacktest(view, { state }) {
@@ -120,12 +124,38 @@ export async function renderBacktest(view, { state }) {
     idxWrap,
   );
 
-  /* 日期区间 */
+  /* 日期区间 + 业绩基准
+     ★ 基准必须在发起回测时就定下来：它决定「alpha 怎么算」，
+       事后换基准等于换了一套评价口径，历史记录会对不上。 */
   const startInput = el('input', { type: 'date', value: cfg.start || '' });
   const endInput = el('input', { type: 'date', value: cfg.end || '' });
+
+  const benchSel = el('select', {
+    onchange: () => { cfg.benchmark = benchSel.value; persist(); },
+  });
+  // 先放默认项，拿到 /benchmarks 后替换（避免下拉框空着）
+  benchSel.append(el('option', { value: '000300.SH', text: '沪深300' }));
+  API.get('/benchmarks').then(r => {
+    benchSel.innerHTML = '';
+    benchSel.append(el('option', { value: '', text: '不对比基准' }));
+    for (const it of (r.items || [])) {
+      benchSel.append(el('option', {
+        value: it.code,
+        text: it.name + (it.available ? '' : '（本机无数据）'),
+        disabled: !it.available,
+      }));
+    }
+    benchSel.value = cfg.benchmark ?? (r.default || '000300.SH');
+    cfg.benchmark = benchSel.value;
+  }).catch(() => { /* 取不到就保留默认沪深300 */ });
+
   cfgCard.append(el('div', { class: 'row mt16' },
     el('div', { class: 'field' }, el('label', { class: 'lbl', text: '回测起点' }), startInput),
-    el('div', { class: 'field' }, el('label', { class: 'lbl', text: '回测终点' }), endInput)));
+    el('div', { class: 'field' }, el('label', { class: 'lbl', text: '回测终点（截止到该日）' }), endInput),
+    el('div', { class: 'field' },
+      el('label', { class: 'lbl', text: '业绩基准' }), benchSel,
+      el('div', { class: 'faint xs mt8',
+        text: '用来判断赚的是 alpha 还是 beta；留空只看绝对收益' }))));
 
   left.append(cfgCard);
 
@@ -199,10 +229,12 @@ export async function renderBacktest(view, { state }) {
         const r = await API.post('/backtest/run', {
           dataset_id: state.datasetId,
           name: `回测 ${new Date().toISOString().slice(5, 16).replace('T', ' ')}`,
+          ...cfg,
           factors: sel,
+          // ★ 放在 ...cfg 之后：旧配置里若残留 start/end，
+          //   会把用户刚填的「截止日期」覆盖掉，导致"选了某日却不是那个结果"
           start: startInput.value || null,
           end: endInput.value || null,
-          ...cfg,
         });
         toastOk('回测已启动');
         watchTask(r.task_id, {
@@ -278,6 +310,10 @@ export async function renderBacktest(view, { state }) {
     );
     resultHost.append(kpi2);
 
+    // 评价结论 + 基准归因（都在后端算好，这里只负责呈现）
+    renderVerdict(resultHost, res);
+    renderAttribution(resultHost, res);
+
     // 净值曲线
     const navCard = el('div', { class: 'card rise' },
       el('div', { class: 'card-head' },
@@ -328,6 +364,13 @@ export async function renderBacktest(view, { state }) {
     monthCard.append(monthHost);
     row.append(yearCard, monthCard);
     resultHost.append(row);
+
+    // 逐年 / 逐月 / 逐日对照（含基准与超额）
+    // ★ 必须排在「交易明细」之前：明细有 400 行，把它放在汇总表前面，
+    //   用户要滚过一整屏流水才能看到年度超额，信息层级是反的。
+    renderYearly(resultHost, res);
+    renderMonthly(resultHost, res);
+    renderDaily(resultHost, res);
 
     // 交易明细
     const tradeCard = el('div', { class: 'card rise' },
