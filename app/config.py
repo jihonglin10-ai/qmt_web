@@ -87,7 +87,7 @@ class Settings:
     """应用级配置。所有路径均可用环境变量覆盖，便于从这台机器迁到服务器。"""
 
     APP_NAME: str = "QuantPulse"
-    VERSION: str = "1.1.0"
+    VERSION: str = "1.5.0"
 
     BASE_DIR: Path = BASE_DIR
     ENV_FILE: Path = BASE_DIR / ".env"

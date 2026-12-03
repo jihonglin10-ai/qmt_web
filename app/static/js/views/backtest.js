@@ -254,6 +254,141 @@ export async function renderBacktest(view, { state }) {
   });
   left.append(el('div', { class: 'card rise' }, runBtn, runMsg));
 
+  /* ---------- 分钟级执行回测 ----------
+     同一套选股、不同的执行粒度：买在盘中某时点、跌破阈值立刻走。
+     它回答的是"执行细节值多少钱"，不是"这个策略好不好" —— 因为本机
+     个股分钟数据通常只有几天，样本根本不够下结论。 */
+  const mIn = {
+    entry_time: el('input', { type: 'time', value: '09:35', step: '60' }),
+    stop_loss: el('input', { type: 'number', value: 0.02, step: 0.005, min: 0 }),
+    take_profit: el('input', { type: 'number', value: 0.03, step: 0.005, min: 0 }),
+    trailing_stop: el('input', { type: 'number', value: 0.015, step: 0.005, min: 0 }),
+  };
+  const mMsg = el('div', { class: 'small dim', style: { fontFamily: 'var(--mono)', marginTop: '8px' } });
+  const mHost = el('div', { class: 'mt12' });
+
+  const mBtn = el('button', {
+    class: 'btn cy block', text: '⚡ 分钟级回测（本机 1 分钟线）',
+    onclick: async () => {
+      if (!state.datasetId) { toastErr('请先在数据仓库导入数据集'); return; }
+      if (!sel.length) { toastErr('至少选择一个因子'); return; }
+      mBtn.disabled = true;
+      mMsg.textContent = '提交中…';
+      mHost.innerHTML = '';
+      try {
+        const r = await API.post('/intraday/backtest', {
+          dataset_id: state.datasetId,
+          name: `分钟级 ${new Date().toISOString().slice(5, 16).replace('T', ' ')}`,
+          capital: cfg.capital,
+          top_n: cfg.top_n,
+          rebalance_every: cfg.rebalance_every,
+          entry_time: mIn.entry_time.value || '09:35',
+          stop_loss: parseFloat(mIn.stop_loss.value) || 0,
+          take_profit: parseFloat(mIn.take_profit.value) || 0,
+          trailing_stop: parseFloat(mIn.trailing_stop.value) || 0,
+          factors: sel.map(s => ({ name: s.name, expression: s.expression,
+            direction: s.direction, weight: s.weight })),
+        });
+        toastOk('分钟级回测已启动');
+        watchTask(r.task_id, {
+          onProgress: t => { mMsg.textContent = t.message || '运行中…'; },
+          onDone: t => {
+            mMsg.textContent = '';
+            const res = t.result?.result;
+            if (res) renderMinuteResult(res);
+          },
+          onFail: e => { toastErr(e.message); mMsg.textContent = ''; },
+        });
+      } catch (e) {
+        toastErr(e.message);
+        mMsg.textContent = '';
+      } finally { mBtn.disabled = false; }
+    },
+  });
+
+  const mCard = el('div', { class: 'card rise' },
+    el('div', { class: 'card-head' },
+      el('div', {},
+        el('div', { class: 'card-title' }, el('i'),
+          el('span', { text: '分钟级执行回测' })),
+        el('div', { class: 'card-desc',
+          text: '选股信号仍用日线（与上面同一批），但买入时点、止损止盈都下沉到分钟。'
+              + '遵循 A 股 T+1：当日买入不可卖。' })),
+      el('span', { class: 'tag yl', text: 'T+1 · 逐分钟风控' })),
+    el('div', { class: 'row' },
+      el('div', { class: 'field' }, el('label', { class: 'lbl', text: '买入时点' }), mIn.entry_time),
+      el('div', { class: 'field' }, el('label', { class: 'lbl', text: '止损' }), mIn.stop_loss),
+      el('div', { class: 'field' }, el('label', { class: 'lbl', text: '止盈' }), mIn.take_profit),
+      el('div', { class: 'field' }, el('label', { class: 'lbl', text: '移动止盈' }), mIn.trailing_stop)),
+    el('div', { class: 'faint xs mt8',
+      text: '止损/止盈填 0 = 关闭。样本天数取决于本机分钟数据深度（个股常只有几天）。' }),
+    mBtn, mMsg, mHost);
+  left.append(mCard);
+
+  /* 分钟级结果：先讲清样本窗口，再放指标 —— 顺序反了等于骗人 */
+  function renderMinuteResult(res) {
+    mHost.innerHTML = '';
+    const m = res.metrics || {};
+    const w = res.window || {};
+
+    const warn = el('div', { class: 'alert warn' },
+      el('span', { class: 'ico', text: '!' }),
+      el('div', {},
+        el('b', { text: `样本窗口 ${w.start || '—'} ~ ${w.end || '—'}`
+          + `（${w.days || 0} 个交易日 / ${fmt.int(w.bars)} 个分钟点）` }),
+        el('div', { class: 'mt8 small',
+          text: '这不是策略有效性结论，只看执行细节与风控触发是否合理。' }),
+        ...(res.notes || []).map(n => el('div', { class: 'small faint mt8', text: '· ' + n }))));
+    mHost.append(warn);
+
+    const kpi = el('div', { class: 'grid g4 mt12' });
+    const cls = v => (v === null || v === undefined ? '' : (v > 0 ? 'pos' : 'neg'));
+    kpi.append(
+      k('区间收益', fmt.pctSigned(m.total_return, 2), cls(m.total_return),
+        `终值 ${fmt.int(res.final_nav)}`),
+      k('年化', m.annual_return === null ? '—' : fmt.pctSigned(m.annual_return, 2), '',
+        m.annual_return === null ? '样本 <60 天不给年化' : ''),
+      k('夏普', m.sharpe === null ? '—' : fmt.sig(m.sharpe, 2), '',
+        m.sharpe === null ? '样本太短，刻意不给' : ''),
+      k('最大回撤', fmt.pct(m.max_drawdown, 2), 'neg', `胜率 ${fmt.pct(m.win_rate, 1)}`),
+    );
+    mHost.append(kpi);
+
+    mHost.append(el('div', { class: 'flex gap8 mt12 small' },
+      el('span', { class: 'chip', text: `成交 ${fmt.int(res.n_trades)} 笔` }),
+      el('span', { class: 'chip', text: `卖出 ${fmt.int(m.n_sells)} 笔` }),
+      el('span', { class: 'chip', text: `平均持仓 ${fmt.num(m.avg_hold_days, 2)} 个交易日` }),
+      el('span', { class: 'chip', text: `买入时点 ${w.entry_time || '—'}` })));
+
+    // 成交明细：reason 里能看到"止损 -2.31%"这类证据
+    const trades = res.trades || [];
+    if (trades.length) {
+      const tb = el('table', { class: 'table' },
+        el('thead', {}, el('tr', {},
+          el('th', { text: '时间' }), el('th', { text: '代码' }),
+          el('th', { text: '方向' }),
+          el('th', { class: 'right', text: '股数' }),
+          el('th', { class: 'right', text: '价格' }),
+          el('th', { class: 'right', text: '盈亏' }),
+          el('th', { text: '原因' }))),
+        el('tbody', {}, ...trades.slice(-120).reverse().map(t => el('tr', {},
+          el('td', { class: 'small mono faint', text: t.dt }),
+          el('td', { class: 'mono', text: t.code }),
+          el('td', {}, el('span', {
+            class: 'tag ' + (t.side === 'buy' ? 'rd' : 'gr'),
+            text: t.side === 'buy' ? '买' : '卖',
+          })),
+          el('td', { class: 'right mono', text: fmt.int(t.shares) }),
+          el('td', { class: 'right mono', text: fmt.num(t.price, 2) }),
+          el('td', { class: 'right mono ' + (t.pnl_pct > 0 ? 'pos' : t.pnl_pct < 0 ? 'neg' : ''),
+            text: t.pnl_pct === null || t.pnl_pct === undefined
+              ? '—' : fmt.pctSigned(t.pnl_pct, 2) }),
+          el('td', { class: 'small faint', text: t.reason || '' })))));
+      mHost.append(el('div', { class: 'table-wrap scroll-y mt12',
+        style: { maxHeight: '38vh' } }, tb));
+    }
+  }
+
   /* ---------- 右侧：因子库快速加入 ---------- */
   const picker = el('div', { class: 'card rise' },
     el('div', { class: 'card-head' },

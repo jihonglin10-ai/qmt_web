@@ -22,9 +22,10 @@ import logging
 from fastapi import APIRouter, Body, HTTPException
 
 from ..core import broker as broker_mod
-from ..core import clean, db, market, pit, quote_bridge
+from ..core import clean, dataset, db, expression, intraday, market, minute_bt, pit, quote_bridge
 from ..core.auth import AUTH
 from ..core.strategy import engine, guard, runner
+from ..tasks import progress_fn, submit
 
 log = logging.getLogger(__name__)
 
@@ -420,6 +421,131 @@ def quote_health(user: dict = AUTH) -> dict:
     """各行情源最近一次调用的结果，用来判断"这个源在你这儿通不通"。"""
     return {"sources": quote_bridge.health(),
             "labels": quote_bridge.PROVIDER_LABELS}
+
+
+# ============================================================================
+# 高频数据：分钟线 / 分笔 / 3 秒快照
+# ============================================================================
+@router.get("/intraday/meta")
+def intraday_meta(code: str, user: dict = AUTH) -> dict:
+    """某标的的分钟数据真实窗口。
+
+    ★ 前端必须显示这个 —— 本机个股通常只有约 5 个交易日的 1 分钟数据，
+      不告知的话用户会以为"选了分钟级"就有多年历史。
+    """
+    return {"minute": intraday.minute_meta(code),
+            "local_file": bool(intraday.minute_path(code))}
+
+
+@router.get("/intraday/bars")
+def intraday_bars(code: str, limit: int = 480, user: dict = AUTH) -> dict:
+    """本地 1 分钟 K 线（来自 iQuant datadir 的 60 目录）。"""
+    df = intraday.load_minute_bars(code, limit=limit)
+    if df.empty:
+        raise HTTPException(404, f"本机没有 {code} 的 1 分钟数据")
+    return {
+        "code": code,
+        "source": "local:datadir/60",
+        "bars": [{"dt": t.strftime("%Y-%m-%d %H:%M"),
+                  "open": _r2(r.open), "high": _r2(r.high),
+                  "low": _r2(r.low), "close": _r2(r.close),
+                  "volume": float(r.volume), "amount": float(r.amount)}
+                 for t, r in df.iterrows()],
+    }
+
+
+def _r2(v) -> float:
+    try:
+        f = float(v)
+        return round(f, 3) if f == f else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+@router.get("/intraday/fenshi")
+def intraday_fenshi(code: str, days: int = 1, user: dict = AUTH) -> dict:
+    """在线分时（当日 / 最近 5 日）。语义上接近"分钟线"，但只有短期。"""
+    try:
+        df = intraday.fetch_fenshi(code, days=1 if days <= 1 else 5)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, f"取分时失败：{exc}") from exc
+    if df.empty:
+        raise HTTPException(404, f"没有取到 {code} 的分时数据")
+    return {
+        "code": code, "source": "tencent:fenshi",
+        "note": "分时接口的成交量/额是当日累计值，不是单分钟增量",
+        "bars": [{"dt": t.strftime("%Y-%m-%d %H:%M"),
+                  "price": round(float(r.price), 3),
+                  "cum_volume": float(r.cum_volume),
+                  "cum_amount": float(r.cum_amount)}
+                 for t, r in df.iterrows()],
+    }
+
+
+@router.get("/intraday/ticks")
+def intraday_ticks(code: str, n: int = 60, user: dict = AUTH) -> dict:
+    """分笔成交明细 + 内外盘统计。"""
+    try:
+        return intraday.tape(code, n=max(1, min(int(n), 200)))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, f"取分笔失败：{exc}") from exc
+
+
+@router.post("/intraday/backtest")
+def intraday_backtest(payload: dict = Body(...), user: dict = AUTH) -> dict:
+    """分钟级回测（后台任务）。
+
+    body: {dataset_id, factors:[...], entry_time, stop_loss, take_profit,
+           trailing_stop, top_n, rebalance_every, capital, codes?}
+    """
+    uid = user["id"]
+    ds_id = str(payload.get("dataset_id") or "")
+    if not ds_id:
+        raise HTTPException(400, "需要 dataset_id")
+    if not db.get_dataset(ds_id, uid):
+        raise HTTPException(404, "数据集不存在")
+    factors_in = payload.get("factors") or []
+    if not factors_in:
+        raise HTTPException(400, "至少需要一个因子")
+
+    def _job(task_id: str, _p: dict) -> dict:
+        cb = progress_fn(task_id)
+        cb(0.05, "加载日线面板…")
+        panel = dataset.load_panel(ds_id)
+        cb(0.2, "计算因子…")
+        mats = []
+        for i, f in enumerate(factors_in):
+            cb(0.2 + 0.2 * i / max(1, len(factors_in)), f"因子 {f.get('name', i)}")
+            mats.append(expression.evaluate(panel, f["expression"]))
+
+        cb(0.45, "加载分钟数据…")
+        # 只取日线面板里存在、且有分钟数据的标的
+        codes = [str(c) for c in panel.close.columns]
+        minutes, meta = intraday.build_minute_panel(codes)
+        if not minutes:
+            raise ValueError("这些标的在本机都没有 1 分钟数据。"
+                             "请先在 iQuant「操作 → 数据管理 → 补充数据」下载分钟线。")
+
+        cfg = minute_bt.MinuteCfg(
+            capital=float(payload.get("capital") or 100_000),
+            top_n=int(payload.get("top_n") or 4),
+            rebalance_every=int(payload.get("rebalance_every") or 1),
+            entry_time=str(payload.get("entry_time") or "09:35"),
+            stop_loss=float(payload.get("stop_loss") or 0),
+            take_profit=float(payload.get("take_profit") or 0),
+            trailing_stop=float(payload.get("trailing_stop") or 0),
+        )
+        cb(0.6, "逐分钟回放…")
+        res = minute_bt.run(panel, minutes, mats, cfg)
+        res["minute_meta"] = meta
+        bid = db.new_id("mbt_")
+        db.save_backtest(bid, uid, str(payload.get("name") or "分钟级回测"),
+                         ds_id, {"config": cfg.__dict__, "factors": factors_in,
+                                 "kind": "minute"}, res)
+        return {"message": "分钟级回测完成", "backtest_id": bid, "result": res}
+
+    tid = submit(uid, "backtest", {"dataset_id": ds_id, "kind": "minute"}, _job)
+    return {"task_id": tid}
 
 
 # ============================================================================

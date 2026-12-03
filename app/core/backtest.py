@@ -75,6 +75,31 @@ def _cost(buy_amount: float, sell_amount: float, cfg: BacktestConfig) -> float:
     return fee + stamp + slip
 
 
+def build_score(panel: Panel, factors: list[pd.DataFrame],
+                cfg: BacktestConfig) -> np.ndarray:
+    """多因子合成分数（截面 z-score 后加权），供日线与分钟回测共用。
+
+    ★ 必须共用同一实现：如果分钟回测自己再写一套选股，
+      两边的"top_n 是哪几只"就会悄悄不同，结论无法互相印证。
+
+    Returns:
+        ndarray，形状同 (交易日 × 标的)，NaN 表示"没有有效因子值"
+    """
+    close = panel.close.to_numpy(dtype=np.float64)
+    num = np.zeros_like(close, dtype=np.float64)
+    den = np.zeros_like(close, dtype=np.float64)
+    for i, f in enumerate(factors):
+        fa = f.reindex(index=panel.close.index, columns=panel.close.columns)
+        z = _cs_zscore(fa.to_numpy(dtype=np.float64))
+        valid = np.isfinite(z)
+        w = float(cfg.score_weights[i] if i < len(cfg.score_weights) else 1.0)
+        d = float(cfg.score_directions[i] if i < len(cfg.score_directions) else 1)
+        num += np.where(valid, z * w * d, 0.0)
+        den += np.where(valid, abs(w), 0.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(den > 0, num / den, np.nan)
+
+
 def run_backtest(panel: Panel, factors: list[pd.DataFrame], cfg: BacktestConfig,
                  progress=None) -> dict:
     """执行组合回测。
@@ -102,18 +127,7 @@ def run_backtest(panel: Panel, factors: list[pd.DataFrame], cfg: BacktestConfig,
     # 合成分数：逐因子 z-score 后加权。
     # ★ 缺失值绝不能填 0 —— 0 是「中位分」，会让停牌/无因子票被当成中位标的选中。
     #   正确做法：只对有效值累加，用「有效权重」归一；全部缺失才留 NaN（排序时被掩码剔除）。
-    num = np.zeros_like(close, dtype=np.float64)
-    den = np.zeros_like(close, dtype=np.float64)
-    for i, f in enumerate(factors):
-        fa = f.reindex(index=panel.close.index, columns=panel.close.columns)
-        z = _cs_zscore(fa.to_numpy(dtype=np.float64))
-        valid = np.isfinite(z)
-        w = float(cfg.score_weights[i] if i < len(cfg.score_weights) else 1.0)
-        d = float(cfg.score_directions[i] if i < len(cfg.score_directions) else 1)
-        num += np.where(valid, z * w * d, 0.0)
-        den += np.where(valid, abs(w), 0.0)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        score = np.where(den > 0, num / den, np.nan)
+    score = build_score(panel, factors, cfg)
 
     mask = tradable_mask(panel, min_price=cfg.min_price, min_amount=cfg.min_amount,
                          min_list_days=cfg.min_list_days)

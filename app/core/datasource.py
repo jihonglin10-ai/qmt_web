@@ -547,6 +547,10 @@ def fetch_quote_tencent(codes: list[str], timeout: float = 10.0) -> list[dict]:
                     "prev_close": float(f[4]),
                     "open": float(f[5]),
                     "volume": float(f[6]),       # 手
+                    # 外盘（主动买）/ 内盘（主动卖），单位手。全天累计，
+                    # 两者之和≈成交量。分笔接口一页只有 70 笔，用它算内外盘会严重失真。
+                    "outer_vol": float(f[7]) if f[7] else 0.0,
+                    "inner_vol": float(f[8]) if f[8] else 0.0,
                     "high": float(f[33]),
                     "low": float(f[34]),
                     "amount": float(f[37]) * 10000 if f[37] else 0.0,  # 万元→元

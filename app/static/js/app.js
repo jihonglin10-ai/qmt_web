@@ -9,6 +9,7 @@ import { renderBacktest } from './views/backtest.js';
 import { renderAI } from './views/ai.js';
 import { renderDocs } from './views/docs.js';
 import { renderMarket } from './views/market.js';
+import { renderIntraday, stopIntradayPoll } from './views/intraday.js';
 import { renderStrategy } from './views/strategy.js';
 import { renderPositions } from './views/positions.js';
 import { renderQuality } from './views/quality.js';
@@ -21,6 +22,7 @@ const ROUTES = [
   { id: 'lab',       label: '因子实验室', glyph: '⚗', title: 'FACTOR LAB', sub: '因子构建 / IC 检验 / 分层', render: renderLab },
   { id: 'backtest',  label: '回测工作台', glyph: '▶', title: 'BACKTEST',   sub: '组合回测与绩效分析',      render: renderBacktest },
   { id: 'market',    label: '行情',      glyph: '◨', title: 'MARKET',     sub: '概览 / K 线 / 报价',      render: renderMarket },
+  { id: 'intraday',  label: '日内雷达',  glyph: '◉', title: 'INTRADAY',   sub: '3 秒快照 / 逐笔 / 分钟线', render: renderIntraday },
   { id: 'strategy',  label: '策略运行',  glyph: '⚙', title: 'STRATEGY',   sub: '下单通道 / 调仓 / 风控',  render: renderStrategy },
   { id: 'positions', label: '持仓委托',  glyph: '≡', title: 'PORTFOLIO',  sub: '持仓 / 委托 / 流水',      render: renderPositions },
   { id: 'ai',        label: 'AI 助手',   glyph: '✧', title: 'AI COPILOT', sub: '自配模型生成策略',        render: renderAI },
@@ -53,6 +55,8 @@ function setActive(id) {
 
 export async function navigate(id) {
   if (!ROUTES.find(r => r.id === id)) id = 'dashboard';
+  // 日内页在跑 3 秒轮询，切页必须停掉，否则旧定时器会一直打接口
+  stopIntradayPoll();
   setActive(id);
   const r = ROUTES.find(x => x.id === id);
   const view = $('#view');
