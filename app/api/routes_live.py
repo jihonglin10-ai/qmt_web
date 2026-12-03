@@ -22,7 +22,7 @@ import logging
 from fastapi import APIRouter, Body, HTTPException
 
 from ..core import broker as broker_mod
-from ..core import clean, db, market, pit
+from ..core import clean, db, market, pit, quote_bridge
 from ..core.auth import AUTH
 from ..core.strategy import engine, guard, runner
 
@@ -353,6 +353,73 @@ def pit_snapshot(as_of: str = "", codes: str = "", user: dict = AUTH) -> dict:
     code_list = [c.strip() for c in codes.split(",") if c.strip()] if codes else None
     return {"as_of": as_of or "today",
             "items": pit.latest_snapshot(as_of or None, code_list)}
+
+
+# ============================================================================
+# 行情桥接：多市场指数 / 复权（quote_bridge）
+# ============================================================================
+@router.get("/quote/catalog")
+def quote_catalog(user: dict = AUTH) -> dict:
+    """指数分组清单 + 可用数据源 + 复权口径说明。"""
+    return {**quote_bridge.catalog(),
+            "adjust_doc": quote_bridge.ADJUST_DOC,
+            "adjust_warning": quote_bridge.ADJUST_WARNING}
+
+
+@router.get("/quote/snapshot")
+def quote_snapshot(preferred: str = "tencent", groups: str = "",
+                   user: dict = AUTH) -> dict:
+    """多市场指数快照。
+
+    Args:
+        preferred: 首选数据源 tencent / sina / eastmoney / custom
+        groups: 逗号分隔的分组 id（cn,hk,us,ap,eu）；空 = 全部
+
+    ★ 首选源拿不到的条目会自动降级到备选源，并在每条的 `source` 里
+      如实标出实际来源 —— 不假装是首选源给的。
+    """
+    gs = [g.strip() for g in groups.split(",") if g.strip()] or None
+    try:
+        return quote_bridge.snapshot(preferred=preferred, groups=gs)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(500, f"取行情失败：{exc}") from exc
+
+
+@router.post("/quote/snapshot")
+def quote_snapshot_custom(payload: dict = Body(default={}),
+                          user: dict = AUTH) -> dict:
+    """带自定义源的快照。自定义源配置随请求传入，不落库。
+
+    body: {preferred, groups, custom:{url, list_path, map, headers}}
+    """
+    preferred = str(payload.get("preferred") or "tencent")
+    groups = payload.get("groups") or None
+    if isinstance(groups, str):
+        groups = [g.strip() for g in groups.split(",") if g.strip()]
+    try:
+        return quote_bridge.snapshot(preferred=preferred, groups=groups,
+                                     custom=payload.get("custom") or None)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(500, f"取行情失败：{exc}") from exc
+
+
+@router.get("/quote/kline")
+def quote_kline(code: str, days: int = 240, adjust: str = "none",
+                provider: str = "tencent", user: dict = AUTH) -> dict:
+    """指数 / 个股日 K。个股支持 none / qfq / hfq，指数忽略 adjust。"""
+    if not code:
+        raise HTTPException(400, "需要 code")
+    try:
+        return quote_bridge.kline(code, days, adjust, provider)
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/quote/health")
+def quote_health(user: dict = AUTH) -> dict:
+    """各行情源最近一次调用的结果，用来判断"这个源在你这儿通不通"。"""
+    return {"sources": quote_bridge.health(),
+            "labels": quote_bridge.PROVIDER_LABELS}
 
 
 # ============================================================================

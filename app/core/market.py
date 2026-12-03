@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 
@@ -106,8 +107,18 @@ def kline(code: str, days: int = 250, ds_id: str = "", adjust: str = "qfq") -> d
                     "amount": panel.amount[code_n].iloc[-n:].to_numpy(),
                 })
                 df = df.dropna(subset=["close"])
-                return {"code": code_n, "source": "local",
-                        "adjust": "dataset", "bars": _records(df)}
+                # ★ 本地数据集的 schema 决定了它是什么口径，不能按前端传的
+                #   adjust 假装能切：prices 存的是**前复权**，raw_close 才是不复权。
+                #   这里如实告知，避免用户以为选了"不复权"却在看前复权价。
+                adjusted = _dataset_adjusted(ds_id)
+                return {
+                    "code": code_n, "source": "local",
+                    "adjust": "qfq" if adjusted else "none",
+                    "adjust_note": ("本地数据集为前复权价（导入时已处理）；"
+                                    "如需不复权/后复权，请在上方切换「外部源」查询"
+                                    if adjusted else "本地数据集为不复权价"),
+                    "bars": _records(df),
+                }
         except Exception as exc:  # noqa: BLE001
             log.warning("本地 K 线失败，转在线: %s", exc)
 
@@ -120,6 +131,25 @@ def kline(code: str, days: int = 250, ds_id: str = "", adjust: str = "qfq") -> d
     df = df.tail(int(days)).reset_index(drop=True)
     return {"code": code_n, "source": "online", "adjust": adjust,
             "bars": _records(df)}
+
+
+def _dataset_adjusted(ds_id: str) -> bool:
+    """数据集是否为前复权。读 meta.adjusted，缺省按 True（导入默认前复权）。
+
+    不猜错方向很重要：若实际是不复权却报"前复权"，用户会误判除权跳空；
+    反过来则会把正常的除权当数据错误。宁可读不到时明说"按默认"。
+    """
+    try:
+        from . import db as db_mod
+        row = db_mod.get_dataset(ds_id) or {}
+        meta = row.get("meta")
+        if isinstance(meta, str):
+            meta = json.loads(meta) if meta.strip() else {}
+        if isinstance(meta, dict) and "adjusted" in meta:
+            return bool(meta["adjusted"])
+    except Exception as exc:  # noqa: BLE001 —— 读不到不影响主流程
+        log.info("读取数据集复权标记失败（按前复权处理）: %s", exc)
+    return True
 
 
 def _records(df: pd.DataFrame) -> list[dict]:
