@@ -154,6 +154,11 @@ class Settings:
     GUEST_MAX_SYMBOLS: int = int(os.environ.get("QP_GUEST_MAX_SYMBOLS", "120"))
     # 游客进站时，若存在这个账号的数据集，就复制一份给他（0 = 不送）
     GUEST_SEED_DATASET: str = os.environ.get("QP_GUEST_SEED_DATASET", "")
+
+    # ---------------- 交易域 ----------------
+    # 策略调度线程。关掉之后策略只能在页面里手动"立即运行"，
+    # 适合调试或不想让程序自动下单的场景。
+    ENABLE_SCHEDULER: bool = _env_bool("QP_ENABLE_SCHEDULER", True)
     # 是否开放"游客只读"（无 token 也能看文档、但看不到任何数据）
     ALLOW_ANONYMOUS_DOCS: bool = _env_bool("QP_ALLOW_ANONYMOUS_DOCS", True)
 

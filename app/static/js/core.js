@@ -109,6 +109,7 @@ export const API = {
   },
   get(p)         { return this.req(p); },
   post(p, d)     { return this.req(p, { method: 'POST', body: JSON.stringify(d || {}) }); },
+  put(p, d)      { return this.req(p, { method: 'PUT', body: JSON.stringify(d || {}) }); },
   del(p)         { return this.req(p, { method: 'DELETE' }); },
   async upload(p, formData) {
     const headers = {};

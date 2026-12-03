@@ -19,9 +19,11 @@ from fastapi.staticfiles import StaticFiles
 
 from . import tasks
 from .api.routes import router
+from .api.routes_live import router as live_router
 from .config import settings
 from .core import db
 from .core import guest as guest_mod
+from .core.strategy import runner as strategy_runner
 
 logging.basicConfig(
     level=logging.INFO,
@@ -65,7 +67,15 @@ async def lifespan(app: FastAPI):
         else:
             log.info("游客演示数据模板：未设置（游客登录后只有内置因子）"
                      " → 设 QP_GUEST_SEED_DATASET=ds_xxx 可送一份演示数据")
+    # 策略调度：只跑 status='running' 的策略。线程是 daemon，
+    # 且每轮都走完整幂等判断，同一天不会被重复调仓。
+    if settings.ENABLE_SCHEDULER:
+        strategy_runner.start_scheduler()
+        log.info("策略调度：已启动")
+    else:
+        log.info("策略调度：已关闭（QP_ENABLE_SCHEDULER=0）")
     yield
+    strategy_runner.stop_scheduler()
     guest_mod.stop_sweeper()
     tasks.shutdown()
     db.close_pool()
@@ -84,6 +94,7 @@ app.add_middleware(
 )
 
 app.include_router(router)
+app.include_router(live_router)
 
 
 @app.exception_handler(Exception)

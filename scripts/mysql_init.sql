@@ -132,6 +132,107 @@ CREATE TABLE IF NOT EXISTS tasks (
   KEY idx_task_status (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- ================================================================ 交易域（v1.2）
+-- 委托/持仓是"钱"的表，每一张都带 user_id，查询一律 user_id 参与 WHERE。
+
+CREATE TABLE IF NOT EXISTS broker_configs (
+  id          VARCHAR(64) PRIMARY KEY,
+  user_id     VARCHAR(64) NOT NULL,
+  name        VARCHAR(128) NOT NULL,
+  kind        VARCHAR(16) NOT NULL,
+  config_enc  MEDIUMTEXT,
+  is_default  INT NOT NULL DEFAULT 0,
+  created_at  VARCHAR(19) NOT NULL,
+  updated_at  VARCHAR(19) NOT NULL,
+  KEY idx_broker_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS strategies (
+  id          VARCHAR(64) PRIMARY KEY,
+  user_id     VARCHAR(64) NOT NULL,
+  name        VARCHAR(128) NOT NULL,
+  dataset_id  VARCHAR(64) DEFAULT '',
+  broker_id   VARCHAR(64) DEFAULT '',
+  config      LONGTEXT,
+  status      VARCHAR(16) NOT NULL DEFAULT 'draft',
+  created_at  VARCHAR(19) NOT NULL,
+  updated_at  VARCHAR(19) NOT NULL,
+  KEY idx_strat_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS strategy_state (
+  strategy_id   VARCHAR(64) PRIMARY KEY,
+  user_id       VARCHAR(64) NOT NULL,
+  last_run_bar  VARCHAR(10) DEFAULT '',
+  last_run_at   VARCHAR(19) DEFAULT '',
+  target_json   LONGTEXT,
+  peak_nav      DOUBLE DEFAULT 0,
+  halt_until    VARCHAR(19) DEFAULT '',
+  run_count     INT NOT NULL DEFAULT 0,
+  note          TEXT,
+  KEY idx_state_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS orders (
+  id          VARCHAR(64) PRIMARY KEY,
+  user_id     VARCHAR(64) NOT NULL,
+  strategy_id VARCHAR(64) DEFAULT '',
+  broker_id   VARCHAR(64) DEFAULT '',
+  code        VARCHAR(32) NOT NULL,
+  side        VARCHAR(8) NOT NULL,
+  qty         DOUBLE NOT NULL,
+  price       DOUBLE DEFAULT 0,
+  filled      DOUBLE NOT NULL DEFAULT 0,
+  avg_price   DOUBLE DEFAULT 0,
+  fee         DOUBLE DEFAULT 0,
+  status      VARCHAR(16) NOT NULL DEFAULT 'new',
+  broker_oid  VARCHAR(64) DEFAULT '',
+  reason      TEXT,
+  created_at  VARCHAR(19) NOT NULL,
+  updated_at  VARCHAR(19) NOT NULL,
+  KEY idx_order_user (user_id),
+  KEY idx_order_strat (strategy_id),
+  KEY idx_order_ts (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS positions (
+  id           VARCHAR(64) PRIMARY KEY,
+  user_id      VARCHAR(64) NOT NULL,
+  broker_id    VARCHAR(64) NOT NULL,
+  code         VARCHAR(32) NOT NULL,
+  qty          DOUBLE NOT NULL,
+  avail_qty    DOUBLE NOT NULL DEFAULT 0,
+  cost         DOUBLE DEFAULT 0,
+  last_price   DOUBLE DEFAULT 0,
+  market_value DOUBLE DEFAULT 0,
+  updated_at   VARCHAR(19) NOT NULL,
+  KEY idx_pos_user (user_id),
+  KEY idx_pos_broker (broker_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS equity_curve (
+  id           VARCHAR(64) PRIMARY KEY,
+  user_id      VARCHAR(64) NOT NULL,
+  strategy_id  VARCHAR(64) NOT NULL,
+  ts           VARCHAR(19) NOT NULL,
+  nav          DOUBLE NOT NULL,
+  cash         DOUBLE DEFAULT 0,
+  market_value DOUBLE DEFAULT 0,
+  KEY idx_eq_strat (strategy_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS journal (
+  id          VARCHAR(64) PRIMARY KEY,
+  user_id     VARCHAR(64) NOT NULL,
+  strategy_id VARCHAR(64) DEFAULT '',
+  ts          VARCHAR(19) NOT NULL,
+  level       VARCHAR(16) NOT NULL DEFAULT 'info',
+  event       VARCHAR(64) NOT NULL,
+  detail      MEDIUMTEXT,
+  KEY idx_journal_str (strategy_id),
+  KEY idx_journal_ts (ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ---------------------------------------------------------------- 可选：最小权限账号
 -- 生产环境建议单独建一个只有本库权限的账号，不要用 root 跑应用。
 -- CREATE USER 'quantpulse'@'%' IDENTIFIED BY '换成你自己的强密码';

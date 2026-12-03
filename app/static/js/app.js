@@ -8,13 +8,21 @@ import { renderLab } from './views/lab.js';
 import { renderBacktest } from './views/backtest.js';
 import { renderAI } from './views/ai.js';
 import { renderDocs } from './views/docs.js';
+import { renderMarket } from './views/market.js';
+import { renderStrategy } from './views/strategy.js';
+import { renderPositions } from './views/positions.js';
+import { renderQuality } from './views/quality.js';
 import { loadAuthConfig, showLogin } from './views/login.js';
 
 const ROUTES = [
   { id: 'dashboard', label: '总览',      glyph: '◈', title: 'DASHBOARD',  sub: '本地量化研究概览',        render: renderDashboard },
   { id: 'data',      label: '数据仓库',  glyph: '▤', title: 'DATA VAULT', sub: 'iQuant DAT / CSV / 在线源', render: renderData },
+  { id: 'quality',   label: '数据体检',  glyph: '✚', title: 'DATA AUDIT', sub: '六项检查 / PIT 财报口径',  render: renderQuality },
   { id: 'lab',       label: '因子实验室', glyph: '⚗', title: 'FACTOR LAB', sub: '因子构建 / IC 检验 / 分层', render: renderLab },
   { id: 'backtest',  label: '回测工作台', glyph: '▶', title: 'BACKTEST',   sub: '组合回测与绩效分析',      render: renderBacktest },
+  { id: 'market',    label: '行情',      glyph: '◨', title: 'MARKET',     sub: '概览 / K 线 / 报价',      render: renderMarket },
+  { id: 'strategy',  label: '策略运行',  glyph: '⚙', title: 'STRATEGY',   sub: '下单通道 / 调仓 / 风控',  render: renderStrategy },
+  { id: 'positions', label: '持仓委托',  glyph: '≡', title: 'PORTFOLIO',  sub: '持仓 / 委托 / 流水',      render: renderPositions },
   { id: 'ai',        label: 'AI 助手',   glyph: '✧', title: 'AI COPILOT', sub: '自配模型生成策略',        render: renderAI },
   { id: 'docs',      label: '表达式手册', glyph: '⌘', title: 'REFERENCE',  sub: '字段与算子速查',          render: renderDocs },
 ];

@@ -131,6 +131,108 @@ CREATE INDEX IF NOT EXISTS idx_bt_created ON backtests(created_at);
 CREATE INDEX IF NOT EXISTS idx_task_user  ON tasks(user_id);
 CREATE INDEX IF NOT EXISTS idx_task_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_symbols_ds ON symbols(dataset_id);
+
+-- ---------------------------------------------------------------- 交易域
+-- 说明：交易域所有表都带 user_id，且查询一律 user_id 参与 WHERE。
+-- 委托/持仓是"钱相关"的表，隔离漏一个就是串户，这里不留后门。
+
+CREATE TABLE IF NOT EXISTS broker_configs (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL,                 -- paper | qmt_bridge | http
+    config_enc  TEXT DEFAULT '',               -- Fernet 密文，明文永不落库也永不回传
+    is_default  INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS strategies (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    dataset_id  TEXT DEFAULT '',
+    broker_id   TEXT DEFAULT '',
+    config      TEXT NOT NULL DEFAULT '{}',    -- 表单配置 JSON
+    status      TEXT NOT NULL DEFAULT 'draft', -- draft | running | paused
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS strategy_state (
+    strategy_id   TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL,
+    last_run_bar  TEXT DEFAULT '',
+    last_run_at   TEXT DEFAULT '',
+    target_json   TEXT DEFAULT '[]',
+    peak_nav      REAL DEFAULT 0,
+    halt_until    TEXT DEFAULT '',
+    run_count     INTEGER NOT NULL DEFAULT 0,
+    note          TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    strategy_id TEXT DEFAULT '',
+    broker_id   TEXT DEFAULT '',
+    code        TEXT NOT NULL,
+    side        TEXT NOT NULL,                 -- buy | sell
+    qty         REAL NOT NULL,
+    price       REAL DEFAULT 0,
+    filled      REAL NOT NULL DEFAULT 0,
+    avg_price   REAL DEFAULT 0,
+    fee         REAL DEFAULT 0,
+    status      TEXT NOT NULL DEFAULT 'new',   -- new|submitted|filled|cancelled|rejected
+    broker_oid  TEXT DEFAULT '',
+    reason      TEXT DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS positions (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL,
+    broker_id    TEXT NOT NULL,
+    code         TEXT NOT NULL,
+    qty          REAL NOT NULL,
+    avail_qty    REAL NOT NULL DEFAULT 0,
+    cost         REAL DEFAULT 0,
+    last_price   REAL DEFAULT 0,
+    market_value REAL DEFAULT 0,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS equity_curve (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL,
+    strategy_id  TEXT NOT NULL,
+    ts           TEXT NOT NULL,
+    nav          REAL NOT NULL,
+    cash         REAL DEFAULT 0,
+    market_value REAL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS journal (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    strategy_id TEXT DEFAULT '',
+    ts          TEXT NOT NULL,
+    level       TEXT NOT NULL DEFAULT 'info',
+    event       TEXT NOT NULL,
+    detail      TEXT DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_broker_user  ON broker_configs(user_id);
+CREATE INDEX IF NOT EXISTS idx_strat_user   ON strategies(user_id);
+CREATE INDEX IF NOT EXISTS idx_order_user   ON orders(user_id);
+CREATE INDEX IF NOT EXISTS idx_order_strat  ON orders(strategy_id);
+CREATE INDEX IF NOT EXISTS idx_order_ts     ON orders(created_at);
+CREATE INDEX IF NOT EXISTS idx_pos_user     ON positions(user_id);
+CREATE INDEX IF NOT EXISTS idx_pos_broker   ON positions(broker_id);
+CREATE INDEX IF NOT EXISTS idx_eq_strat     ON equity_curve(strategy_id);
+CREATE INDEX IF NOT EXISTS idx_journal_str  ON journal(strategy_id);
+CREATE INDEX IF NOT EXISTS idx_journal_ts    ON journal(ts);
 """
 
 # MySQL 用 InnoDB + utf8mb4；索引在 CREATE TABLE 内联声明，
@@ -226,6 +328,105 @@ MYSQL_DDL = [
         updated_at VARCHAR(19) NOT NULL,
         KEY idx_task_user (user_id),
         KEY idx_task_status (status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+
+    # ------------------------------------------------------------ 交易域
+    """CREATE TABLE IF NOT EXISTS broker_configs (
+        id          VARCHAR(64) PRIMARY KEY,
+        user_id     VARCHAR(64) NOT NULL,
+        name        VARCHAR(128) NOT NULL,
+        kind        VARCHAR(16) NOT NULL,
+        config_enc  MEDIUMTEXT,
+        is_default  INT NOT NULL DEFAULT 0,
+        created_at  VARCHAR(19) NOT NULL,
+        updated_at  VARCHAR(19) NOT NULL,
+        KEY idx_broker_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+
+    """CREATE TABLE IF NOT EXISTS strategies (
+        id          VARCHAR(64) PRIMARY KEY,
+        user_id     VARCHAR(64) NOT NULL,
+        name        VARCHAR(128) NOT NULL,
+        dataset_id  VARCHAR(64) DEFAULT '',
+        broker_id   VARCHAR(64) DEFAULT '',
+        config      LONGTEXT,
+        status      VARCHAR(16) NOT NULL DEFAULT 'draft',
+        created_at  VARCHAR(19) NOT NULL,
+        updated_at  VARCHAR(19) NOT NULL,
+        KEY idx_strat_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+
+    """CREATE TABLE IF NOT EXISTS strategy_state (
+        strategy_id   VARCHAR(64) PRIMARY KEY,
+        user_id       VARCHAR(64) NOT NULL,
+        last_run_bar  VARCHAR(10) DEFAULT '',
+        last_run_at   VARCHAR(19) DEFAULT '',
+        target_json   LONGTEXT,
+        peak_nav      DOUBLE DEFAULT 0,
+        halt_until    VARCHAR(19) DEFAULT '',
+        run_count     INT NOT NULL DEFAULT 0,
+        note          TEXT,
+        KEY idx_state_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+
+    """CREATE TABLE IF NOT EXISTS orders (
+        id          VARCHAR(64) PRIMARY KEY,
+        user_id     VARCHAR(64) NOT NULL,
+        strategy_id VARCHAR(64) DEFAULT '',
+        broker_id   VARCHAR(64) DEFAULT '',
+        code        VARCHAR(32) NOT NULL,
+        side        VARCHAR(8) NOT NULL,
+        qty         DOUBLE NOT NULL,
+        price       DOUBLE DEFAULT 0,
+        filled      DOUBLE NOT NULL DEFAULT 0,
+        avg_price   DOUBLE DEFAULT 0,
+        fee         DOUBLE DEFAULT 0,
+        status      VARCHAR(16) NOT NULL DEFAULT 'new',
+        broker_oid  VARCHAR(64) DEFAULT '',
+        reason      TEXT,
+        created_at  VARCHAR(19) NOT NULL,
+        updated_at  VARCHAR(19) NOT NULL,
+        KEY idx_order_user (user_id),
+        KEY idx_order_strat (strategy_id),
+        KEY idx_order_ts (created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+
+    """CREATE TABLE IF NOT EXISTS positions (
+        id           VARCHAR(64) PRIMARY KEY,
+        user_id      VARCHAR(64) NOT NULL,
+        broker_id    VARCHAR(64) NOT NULL,
+        code         VARCHAR(32) NOT NULL,
+        qty          DOUBLE NOT NULL,
+        avail_qty    DOUBLE NOT NULL DEFAULT 0,
+        cost         DOUBLE DEFAULT 0,
+        last_price   DOUBLE DEFAULT 0,
+        market_value DOUBLE DEFAULT 0,
+        updated_at   VARCHAR(19) NOT NULL,
+        KEY idx_pos_user (user_id),
+        KEY idx_pos_broker (broker_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+
+    """CREATE TABLE IF NOT EXISTS equity_curve (
+        id           VARCHAR(64) PRIMARY KEY,
+        user_id      VARCHAR(64) NOT NULL,
+        strategy_id  VARCHAR(64) NOT NULL,
+        ts           VARCHAR(19) NOT NULL,
+        nav          DOUBLE NOT NULL,
+        cash         DOUBLE DEFAULT 0,
+        market_value DOUBLE DEFAULT 0,
+        KEY idx_eq_strat (strategy_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+
+    """CREATE TABLE IF NOT EXISTS journal (
+        id          VARCHAR(64) PRIMARY KEY,
+        user_id     VARCHAR(64) NOT NULL,
+        strategy_id VARCHAR(64) DEFAULT '',
+        ts          VARCHAR(19) NOT NULL,
+        level       VARCHAR(16) NOT NULL DEFAULT 'info',
+        event       VARCHAR(64) NOT NULL,
+        detail      MEDIUMTEXT,
+        KEY idx_journal_str (strategy_id),
+        KEY idx_journal_ts (ts)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
 ]
 
@@ -677,7 +878,11 @@ def delete_user_cascade(uid: str) -> None:
     with conn() as c:
         c.execute("DELETE FROM symbols WHERE dataset_id IN "
                   "(SELECT id FROM datasets WHERE user_id=?)", (uid,))
-        for t in ("datasets", "factors", "backtests", "ai_configs", "tasks"):
+        for t in ("datasets", "factors", "backtests", "ai_configs", "tasks",
+                  # 交易域一并清掉：委托/持仓/净值/流水属于个人交易记录，
+                  # 账号删了还留着就是数据残留
+                  "broker_configs", "strategies", "strategy_state",
+                  "orders", "positions", "equity_curve", "journal"):
             c.execute(f"DELETE FROM {t} WHERE user_id=?", (uid,))
         c.execute("DELETE FROM users WHERE id=?", (uid,))
 
@@ -1061,3 +1266,310 @@ def _row_to_dict(row: Any, json_cols: tuple[str, ...] = ()) -> dict[str, Any]:
         elif v is None:
             d[k] = {}
     return d
+
+
+# ============================================================================
+# 交易域 CRUD
+# ----------------------------------------------------------------------------
+# 约定（与业务层一致，别再另发明一套）：
+#   · 所有读函数都带 user_id，且写进 WHERE —— 隔离靠 SQL，不靠调用方记性；
+#   · 委托/持仓/流水是"钱"的表，少一个 user_id 就是串户；
+#   · 明文密钥只在 broker_configs.config_enc 里以密文存在，db 层不碰加解密。
+# ============================================================================
+
+# ---------------------------------------------------------------- 下单通道
+def create_broker(cid: str, user_id: str, name: str, kind: str,
+                  config_enc: str = "", is_default: int = 0) -> None:
+    ts = now_iso()
+    with conn() as c:
+        if is_default:
+            # 默认通道全账号唯一，先清掉旧的，避免出现两个"默认"
+            c.execute("UPDATE broker_configs SET is_default=0 WHERE user_id=?", (user_id,))
+        c.execute(
+            "INSERT INTO broker_configs (id,user_id,name,kind,config_enc,"
+            "is_default,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            (cid, user_id, name, kind, config_enc, int(is_default), ts, ts))
+
+
+def update_broker(cid: str, user_id: str, **fields: Any) -> None:
+    allowed = ("name", "kind", "config_enc", "is_default")
+    sets, vals = [], []
+    for k, v in fields.items():
+        if k not in allowed or v is None:
+            continue
+        sets.append(f"{k}=?")
+        vals.append(int(v) if k == "is_default" else v)
+    if not sets:
+        return
+    if fields.get("is_default"):
+        with conn() as c:
+            c.execute("UPDATE broker_configs SET is_default=0 WHERE user_id=?", (user_id,))
+    sets.append("updated_at=?")
+    vals.extend([now_iso(), cid, user_id])
+    with conn() as c:
+        c.execute(f"UPDATE broker_configs SET {', '.join(sets)} "
+                  "WHERE id=? AND user_id=?", tuple(vals))
+
+
+def list_brokers(user_id: str) -> list[dict]:
+    with conn() as c:
+        rows = c.execute(
+            "SELECT * FROM broker_configs WHERE user_id=? "
+            "ORDER BY is_default DESC, created_at ASC", (user_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_broker(cid: str, user_id: str) -> dict | None:
+    with conn() as c:
+        r = c.execute("SELECT * FROM broker_configs WHERE id=? AND user_id=?",
+                      (cid, user_id)).fetchone()
+    return dict(r) if r else None
+
+
+def delete_broker(cid: str, user_id: str) -> None:
+    with conn() as c:
+        c.execute("DELETE FROM broker_configs WHERE id=? AND user_id=?", (cid, user_id))
+    # 通道被删后，指向它的策略要退回草稿，否则调度器会拿空 id 去下单
+    with conn() as c:
+        c.execute("UPDATE strategies SET status='paused', broker_id='' "
+                  "WHERE broker_id=? AND user_id=?", (cid, user_id))
+
+
+# ---------------------------------------------------------------- 策略
+def create_strategy(sid: str, user_id: str, name: str, dataset_id: str,
+                    broker_id: str, config: dict) -> None:
+    ts = now_iso()
+    with conn() as c:
+        c.execute(
+            "INSERT INTO strategies (id,user_id,name,dataset_id,broker_id,config,"
+            "status,created_at,updated_at) VALUES (?,?,?,?,?,?,'draft',?,?)",
+            (sid, user_id, name, dataset_id, broker_id, _json(config), ts, ts))
+
+
+def update_strategy(sid: str, user_id: str, **fields: Any) -> None:
+    allowed = ("name", "dataset_id", "broker_id", "config", "status")
+    sets, vals = [], []
+    for k, v in fields.items():
+        if k not in allowed or v is None:
+            continue
+        sets.append(f"{k}=?")
+        vals.append(_json(v) if k == "config" else v)
+    if not sets:
+        return
+    sets.append("updated_at=?")
+    vals.extend([now_iso(), sid, user_id])
+    with conn() as c:
+        c.execute(f"UPDATE strategies SET {', '.join(sets)} WHERE id=? AND user_id=?",
+                  tuple(vals))
+
+
+def list_strategies(user_id: str) -> list[dict]:
+    with conn() as c:
+        rows = c.execute(
+            "SELECT * FROM strategies WHERE user_id=? ORDER BY created_at DESC",
+            (user_id,)).fetchall()
+    return [_row_to_dict(r, ("config",)) for r in rows]
+
+
+def get_strategy(sid: str, user_id: str) -> dict | None:
+    with conn() as c:
+        r = c.execute("SELECT * FROM strategies WHERE id=? AND user_id=?",
+                      (sid, user_id)).fetchone()
+    return _row_to_dict(r, ("config",)) if r else None
+
+
+def delete_strategy(sid: str, user_id: str) -> None:
+    with conn() as c:
+        c.execute("DELETE FROM strategy_state WHERE strategy_id=? AND user_id=?",
+                  (sid, user_id))
+        c.execute("DELETE FROM strategies WHERE id=? AND user_id=?", (sid, user_id))
+
+
+def list_running_strategies() -> list[dict]:
+    """调度器专用：跨账号取所有 running 策略（不带 user 过滤，仅内部调用）。"""
+    with conn() as c:
+        rows = c.execute("SELECT * FROM strategies WHERE status='running'").fetchall()
+    return [_row_to_dict(r, ("config",)) for r in rows]
+
+
+# ---------------------------------------------------------------- 运行状态
+def get_state(sid: str, user_id: str) -> dict:
+    with conn() as c:
+        r = c.execute("SELECT * FROM strategy_state WHERE strategy_id=? AND user_id=?",
+                      (sid, user_id)).fetchone()
+    if not r:
+        return {"strategy_id": sid, "last_run_bar": "", "last_run_at": "",
+                "target": [], "peak_nav": 0.0, "halt_until": "", "run_count": 0,
+                "note": ""}
+    d = _row_to_dict(r, ("target_json",))
+    d["target"] = d.pop("target_json", []) or []
+    return d
+
+
+def save_state(sid: str, user_id: str, *, last_run_bar: str | None = None,
+               target: list | None = None, peak_nav: float | None = None,
+               halt_until: str | None = None, note: str | None = None,
+               bump_run: bool = False) -> None:
+    """UPSERT 运行状态。
+
+    ★ 先落状态再下单：调仓是逐票长过程，进程随时可能被打断；
+      等全部下完才写状态，重启后会「以为今天没跑过」而重复下一轮。
+      先写盘最多损失「后半程没买完」，由下一轮差额对账补上。
+    """
+    cur = get_state(sid, user_id)
+    last_run_bar = cur["last_run_bar"] if last_run_bar is None else last_run_bar
+    target = cur["target"] if target is None else target
+    peak_nav = cur["peak_nav"] if peak_nav is None else peak_nav
+    halt_until = cur["halt_until"] if halt_until is None else halt_until
+    note = cur["note"] if note is None else note
+    run_count = int(cur.get("run_count") or 0) + (1 if bump_run else 0)
+    ts = now_iso()
+    with conn() as c:
+        exists = c.execute("SELECT 1 AS x FROM strategy_state WHERE strategy_id=?",
+                           (sid,)).fetchone()
+        if exists:
+            c.execute(
+                "UPDATE strategy_state SET last_run_bar=?,last_run_at=?,target_json=?,"
+                "peak_nav=?,halt_until=?,run_count=?,note=? WHERE strategy_id=?",
+                (last_run_bar, ts, _json(target), float(peak_nav), halt_until,
+                 run_count, note[:500], sid))
+        else:
+            c.execute(
+                "INSERT INTO strategy_state (strategy_id,user_id,last_run_bar,"
+                "last_run_at,target_json,peak_nav,halt_until,run_count,note) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (sid, user_id, last_run_bar, ts, _json(target), float(peak_nav),
+                 halt_until, run_count, note[:500]))
+
+
+# ---------------------------------------------------------------- 委托
+def create_order(oid: str, user_id: str, strategy_id: str, broker_id: str,
+                 code: str, side: str, qty: float, price: float = 0.0,
+                 status: str = "new", broker_oid: str = "",
+                 reason: str = "") -> None:
+    ts = now_iso()
+    with conn() as c:
+        c.execute(
+            "INSERT INTO orders (id,user_id,strategy_id,broker_id,code,side,qty,"
+            "price,filled,avg_price,fee,status,broker_oid,reason,created_at,updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,0,0,0,?,?,?,?,?)",
+            (oid, user_id, strategy_id, broker_id, code, side, float(qty),
+             float(price), status, broker_oid, reason[:500], ts, ts))
+
+
+def update_order(oid: str, user_id: str, **fields: Any) -> None:
+    allowed = ("filled", "avg_price", "fee", "status", "broker_oid", "reason", "price")
+    sets, vals = [], []
+    for k, v in fields.items():
+        if k not in allowed or v is None:
+            continue
+        sets.append(f"{k}=?")
+        vals.append(v[:500] if k == "reason" else v)
+    if not sets:
+        return
+    sets.append("updated_at=?")
+    vals.extend([now_iso(), oid, user_id])
+    with conn() as c:
+        c.execute(f"UPDATE orders SET {', '.join(sets)} WHERE id=? AND user_id=?",
+                  tuple(vals))
+
+
+def list_orders(user_id: str, strategy_id: str = "",
+                statuses: tuple[str, ...] = (), limit: int = 200) -> list[dict]:
+    sql = "SELECT * FROM orders WHERE user_id=?"
+    args: list[Any] = [user_id]
+    if strategy_id:
+        sql += " AND strategy_id=?"
+        args.append(strategy_id)
+    if statuses:
+        sql += f" AND status IN ({','.join('?' * len(statuses))})"
+        args.extend(statuses)
+    sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    args.append(int(limit))
+    with conn() as c:
+        rows = c.execute(sql, tuple(args)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def count_open_orders(user_id: str, strategy_id: str = "") -> int:
+    sql = ("SELECT COUNT(*) AS n FROM orders WHERE user_id=? "
+           "AND status IN ('new','submitted','partial')")
+    args: list[Any] = [user_id]
+    if strategy_id:
+        sql += " AND strategy_id=?"
+        args.append(strategy_id)
+    with conn() as c:
+        r = c.execute(sql, tuple(args)).fetchone()
+    return int((r or {}).get("n") or 0)
+
+
+# ---------------------------------------------------------------- 持仓
+def replace_positions(user_id: str, broker_id: str, rows: list[dict]) -> None:
+    """整体覆盖某通道的持仓快照（先删后插，避免残留已清仓的票）。"""
+    ts = now_iso()
+    with conn() as c:
+        c.execute("DELETE FROM positions WHERE user_id=? AND broker_id=?",
+                  (user_id, broker_id))
+        for p in rows:
+            c.execute(
+                "INSERT INTO positions (id,user_id,broker_id,code,qty,avail_qty,"
+                "cost,last_price,market_value,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (new_id("pos_"), user_id, broker_id, p["code"], float(p["qty"]),
+                 float(p.get("avail_qty", p["qty"])), float(p.get("cost", 0)),
+                 float(p.get("last_price", 0)), float(p.get("market_value", 0)), ts))
+
+
+def list_positions(user_id: str, broker_id: str = "") -> list[dict]:
+    sql = "SELECT * FROM positions WHERE user_id=?"
+    args: list[Any] = [user_id]
+    if broker_id:
+        sql += " AND broker_id=?"
+        args.append(broker_id)
+    sql += " ORDER BY market_value DESC"
+    with conn() as c:
+        rows = c.execute(sql, tuple(args)).fetchall()
+    return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------- 净值曲线
+def append_equity(user_id: str, strategy_id: str, nav: float,
+                  cash: float = 0.0, market_value: float = 0.0) -> None:
+    with conn() as c:
+        c.execute(
+            "INSERT INTO equity_curve (id,user_id,strategy_id,ts,nav,cash,market_value)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (new_id("eq_"), user_id, strategy_id, now_iso(), float(nav),
+             float(cash), float(market_value)))
+
+
+def list_equity(user_id: str, strategy_id: str, limit: int = 2000) -> list[dict]:
+    with conn() as c:
+        rows = c.execute(
+            "SELECT ts,nav,cash,market_value FROM equity_curve "
+            "WHERE user_id=? AND strategy_id=? ORDER BY ts ASC, id ASC LIMIT ?",
+            (user_id, strategy_id, int(limit))).fetchall()
+    return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------- 流水
+def journal(user_id: str, strategy_id: str, event: str, detail: dict | None = None,
+            level: str = "info") -> None:
+    with conn() as c:
+        c.execute(
+            "INSERT INTO journal (id,user_id,strategy_id,ts,level,event,detail)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (new_id("j_"), user_id, strategy_id, now_iso(), level[:16],
+             event[:64], _json(detail or {})))
+
+
+def list_journal(user_id: str, strategy_id: str = "", limit: int = 200) -> list[dict]:
+    sql = "SELECT * FROM journal WHERE user_id=?"
+    args: list[Any] = [user_id]
+    if strategy_id:
+        sql += " AND strategy_id=?"
+        args.append(strategy_id)
+    sql += " ORDER BY ts DESC, id DESC LIMIT ?"
+    args.append(int(limit))
+    with conn() as c:
+        rows = c.execute(sql, tuple(args)).fetchall()
+    return [_row_to_dict(r, ("detail",)) for r in rows]

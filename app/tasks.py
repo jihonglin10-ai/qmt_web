@@ -45,6 +45,17 @@ def submit(user_id: str, kind: str, payload: dict,
                            message=result.get("message", "完成"), result=result)
         except Exception as exc:  # noqa: BLE001
             tb = traceback.format_exc(limit=8)
+            # ★ 「归属账号不存在」不是 bug，是竞态的正常结果：
+            #   导入是异步的，任务跑到一半账号可能已被清理（游客到期 / 手动删号）。
+            #   这时 upsert 的归属校验会拒绝写库 —— 行为正确，但原始 KeyError
+            #   打到日志里像崩溃。翻译成一句人话，别让人半夜去查。
+            msg = str(exc)
+            if isinstance(exc, KeyError) and "归属账号" in msg:
+                msg = "归属账号已被清理，任务放弃（数据未落库）"
+                log.info("task %s 取消：%s", task_id, msg)
+                db.update_task(task_id, status="failed", message=msg,
+                               result={"error": msg, "cancelled": True})
+                return
             log.error("task %s failed: %s\n%s", task_id, exc, tb)
             db.update_task(task_id, status="failed", message=f"{type(exc).__name__}: {exc}",
                            result={"error": str(exc), "traceback": tb[-1500:]})
