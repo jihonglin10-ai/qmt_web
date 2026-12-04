@@ -11,6 +11,7 @@ import { renderDocs } from './views/docs.js';
 import { renderMarket } from './views/market.js';
 import { renderIntraday, stopIntradayPoll } from './views/intraday.js';
 import { renderStrategy } from './views/strategy.js';
+import { renderPyStrategy } from './views/pystrategy.js';
 import { renderPositions } from './views/positions.js';
 import { renderQuality } from './views/quality.js';
 import { loadAuthConfig, showLogin } from './views/login.js';
@@ -24,6 +25,7 @@ const ROUTES = [
   { id: 'market',    label: '行情',      glyph: '◨', title: 'MARKET',     sub: '概览 / K 线 / 报价',      render: renderMarket },
   { id: 'intraday',  label: '日内雷达',  glyph: '◉', title: 'INTRADAY',   sub: '3 秒快照 / 逐笔 / 分钟线', render: renderIntraday },
   { id: 'strategy',  label: '策略运行',  glyph: '⚙', title: 'STRATEGY',   sub: '下单通道 / 调仓 / 风控',  render: renderStrategy },
+  { id: 'pystrategy', label: 'Python 策略', glyph: '⌨', title: 'PYTHON',   sub: 'iQuant 写法 / 隔离子进程回测', render: renderPyStrategy },
   { id: 'positions', label: '持仓委托',  glyph: '≡', title: 'PORTFOLIO',  sub: '持仓 / 委托 / 流水',      render: renderPositions },
   { id: 'ai',        label: 'AI 助手',   glyph: '✧', title: 'AI COPILOT', sub: '自配模型生成策略',        render: renderAI },
   { id: 'docs',      label: '表达式手册', glyph: '⌘', title: 'REFERENCE',  sub: '字段与算子速查',          render: renderDocs },

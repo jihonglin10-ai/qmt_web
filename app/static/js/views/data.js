@@ -8,6 +8,7 @@ const TABS = [
   { id: 'online', label: '在线数据源', glyph: '☁' },
   { id: 'iquant', label: '本地 DAT', glyph: '▤' },
   { id: 'csv', label: '上传 CSV', glyph: '⇪' },
+  { id: 'sdk', label: 'SDK 数据源', glyph: '⚡' },
 ];
 
 export async function renderData(view, { state }) {
@@ -22,6 +23,7 @@ export async function renderData(view, { state }) {
     online: cardOnline,
     iquant: cardIquant,
     csv: cardCsv,
+    sdk: cardSdk,
   };
 
   const body = el('div', {});
@@ -443,4 +445,100 @@ async function cardDatasets(state) {
     '复权列悬停可看具体口径。在线源标记为「原始」表示没取到分红事件，' +
     '除权日的收益率会出现跳空 —— 这类数据集不适合做含分红的长周期回测。' }));
   return listCard;
+}
+/* ==================================================================
+   4. SDK 数据源（Wind / iFinD / Tushare / AKShare / Baostock / 聚宽）
+   ------------------------------------------------------------------
+   ★ 这里的重点是"不可用也要说清为什么"。
+     商业 SDK 的失败方式太多（包没装、终端没开、位数不对、token 没配），
+     只显示一个红色"不可用"等于什么都没说。
+   ================================================================== */
+function cardSdk(state) {
+  const card = el('div', { class: 'card rise' },
+    el('div', { class: 'card-head' },
+      el('div', {},
+        el('div', { class: 'card-title' }, el('i'), el('span', { text: 'SDK 数据源' })),
+        el('div', { class: 'card-desc',
+          text: '需要装终端或包的商业数据源。相比免费接口，数据更全、复权口径更规范。'
+              + '装好之后点「测试取数」验证是否真能取到。' })),
+      el('button', {
+        class: 'btn sm ghost', text: '重新检测',
+        onclick: () => { card.replaceWith(cardSdk(state)); },
+      })));
+
+  const body = el('div', { class: 'small faint', text: '检测中…' });
+  card.append(body);
+
+  API.get('/providers').then(r => {
+    body.innerHTML = '';
+    const items = r.items || [];
+
+    body.append(el('div', { class: 'faint xs mb12',
+      text: '★ 所有源返回的 volume 已统一换算成「手」，amount 为元 —— '
+          + '各家原始单位不同（Wind/Baostock/聚宽是股，东财/tushare 是手），'
+          + '不归一会让换手率类因子差 100 倍。' }));
+
+    for (const it of items) {
+      const ok = it.ok;
+      body.append(el('div', {
+        class: 'flex center gap8',
+        style: { padding: '9px 10px', marginBottom: '6px',
+          border: '1px solid var(--line-soft)', background: 'rgba(9,14,26,.6)' },
+      },
+        el('span', { class: 'tag ' + (ok ? 'gr' : 'dim'),
+          text: ok ? '可用' : '不可用' }),
+        el('div', { class: 'grow', style: { minWidth: 0 } },
+          el('div', { style: { fontSize: '12px', color: 'var(--tx-hi)' },
+            text: it.name + '　' + (it.requires || '') }),
+          el('div', { class: 'faint', style: { fontSize: '10.5px' }, text: it.doc || '' }),
+          ok ? null : el('div', { class: 'small yl mt8',
+            text: `${it.reason}${it.hint ? '　→ ' + it.hint : ''}` })),
+        ok ? el('button', {
+          class: 'btn sm ghost', text: '测试',
+          onclick: ev => testProvider(ev.target, it.key),
+        }) : null));
+    }
+
+    // 测试结果
+    body.append(el('div', { id: 'sdk-test', class: 'mt12' }));
+
+    body.append(el('div', { class: 'faint xs mt12', html:
+      '<b>Wind 的两个硬条件</b>：① 必须装 Wind 金融终端并保持登录（WindPy 只是它的客户端）；'
+      + '② Python 位数要与 WindPy 一致，装错位数会报 DLL load failed —— '
+      + '看起来像"没装包"，其实是位数不对。' }));
+  }).catch(e => {
+    body.textContent = '读取失败：' + e.message;
+  });
+
+  async function testProvider(btn, key) {
+    const host = $('#sdk-test');
+    btn.disabled = true;
+    btn.textContent = '取数中…';
+    host.innerHTML = '';
+    try {
+      const r = await API.post('/providers/kline', {
+        provider: key, code: '600519.SH',
+        start: '2024-01-01', end: '2024-01-31', adjust: 'qfq',
+      });
+      host.innerHTML = '';
+      host.append(el('div', { class: 'alert ok' },
+        el('span', { class: 'ico', text: '✓' }),
+        el('div', {},
+          el('b', { text: `${key} 取数成功：${r.rows} 根日线（600519.SH 2024-01 前复权）` }),
+          el('div', { class: 'small mono faint mt8',
+            text: (r.bars || []).slice(-3).map(b =>
+              `${b.date}  O ${b.open}  H ${b.high}  L ${b.low}  C ${b.close}  V ${b.volume}手`).join('\n'),
+            style: { whiteSpace: 'pre-wrap' } }))));
+    } catch (e) {
+      toastErr(e.message);
+      host.append(el('div', { class: 'alert err' },
+        el('span', { class: 'ico', text: '×' }),
+        el('div', { text: e.message })));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '测试';
+    }
+  }
+
+  return card;
 }

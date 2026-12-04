@@ -23,7 +23,7 @@ from fastapi import APIRouter, Body, HTTPException
 
 from ..core import broker as broker_mod
 from ..core import clean, dataset, db, expression, intraday, market, minute_bt, pit, quote_bridge
-from ..core.auth import AUTH
+from ..core.auth import AUTH, is_guest
 from ..core.strategy import engine, guard, runner
 from ..tasks import progress_fn, submit
 
@@ -546,6 +546,117 @@ def intraday_backtest(payload: dict = Body(...), user: dict = AUTH) -> dict:
 
     tid = submit(uid, "backtest", {"dataset_id": ds_id, "kind": "minute"}, _job)
     return {"task_id": tid}
+
+
+# ============================================================================
+# Python 策略 + SDK 数据源
+# ============================================================================
+@router.get("/pystrategy/template")
+def pystrategy_template(user: dict = AUTH) -> dict:
+    """新建策略时的骨架代码（iQuant 写法，可原样搬回国信平台）。"""
+    from ..core.pystrategy import TEMPLATE
+    return {"code": TEMPLATE,
+            "note": "order_shares / passorder / get_trade_detail_data 的签名与 iQuant 一致；"
+                    "回测撮合统一用次日开盘价。"}
+
+
+@router.post("/pystrategy/backtest")
+def pystrategy_backtest(payload: dict = Body(...), user: dict = AUTH) -> dict:
+    """跑用户写的 Python 策略（隔离子进程，超时 kill）。
+
+    body: {dataset_id, code, capital, start, end, fee_bps, stamp_bps, slip_bps,
+           codes?, timeout?, name?}
+    """
+    from ..core.pystrategy import sandbox as pysb
+
+    uid = user["id"]
+    ds_id = str(payload.get("dataset_id") or "")
+    code = str(payload.get("code") or "")
+    if not ds_id:
+        raise HTTPException(400, "需要 dataset_id")
+    if not db.get_dataset(ds_id, uid):
+        raise HTTPException(404, "数据集不存在")
+    if not code.strip():
+        raise HTTPException(400, "策略代码为空")
+    if len(code) > 200_000:
+        raise HTTPException(400, "策略代码超过 200KB，请拆分成模块")
+    if "def handlebar" not in code:
+        raise HTTPException(400, "策略里没有 handlebar(ContextInfo) —— "
+                                 "iQuant 策略必须定义这个入口")
+    if is_guest(user):
+        # 游客跑任意代码的价值低、风险高（占用 CPU + 无法追溯）
+        raise HTTPException(403, "游客不能运行自写策略，请登录后使用")
+
+    timeout = int(payload.get("timeout") or 300)
+    job_args = dict(
+        capital=float(payload.get("capital") or 100_000),
+        start=payload.get("start") or None,
+        end=payload.get("end") or None,
+        codes=payload.get("codes") or None,
+        fee_bps=float(payload.get("fee_bps") or 2.5),
+        stamp_bps=float(payload.get("stamp_bps") or 5.0),
+        slip_bps=float(payload.get("slip_bps") or 5.0),
+        timeout=max(10, min(timeout, 900)),
+    )
+
+    def _job(task_id: str, _p: dict) -> dict:
+        cb = progress_fn(task_id)
+        cb(0.1, "启动策略进程…")
+        res = pysb.run_strategy(code, ds_id, **job_args)
+        cb(0.9, "整理结果…")
+        if not res.get("ok"):
+            raise ValueError(res.get("error") or "策略执行失败")
+        bid = db.new_id("pys_")
+        db.save_backtest(bid, uid, str(payload.get("name") or "Python 策略回测"),
+                         ds_id, {"kind": "python", "code": code,
+                                 "config": {k: v for k, v in job_args.items()
+                                            if k != "timeout"}}, res)
+        return {"message": "策略回测完成", "backtest_id": bid, "result": res}
+
+    tid = submit(uid, "backtest", {"dataset_id": ds_id, "kind": "python"}, _job)
+    return {"task_id": tid}
+
+
+@router.get("/providers")
+def list_providers(user: dict = AUTH) -> dict:
+    """SDK 数据源清单与实时可用状态。
+
+    ★ 不可用不是"报错"，而是带修复指引的正常状态 —— 前端据此标灰并显示
+      「为什么用不了、怎么修」，比只抛 ImportError 有用得多。
+    """
+    from ..core import providers as prov
+    items = prov.list_providers()
+    return {"items": items,
+            "available": [x["key"] for x in items if x["ok"]],
+            "hint": "商业 SDK 需要先装终端/包；免费源见「行情」页与数据仓库的在线导入。"}
+
+
+@router.post("/providers/kline")
+def provider_kline(payload: dict = Body(...), user: dict = AUTH) -> dict:
+    """用指定 SDK 取一段日线，用于验证配置是否正确。"""
+    from ..core import providers as prov
+    code = str(payload.get("code") or "").strip()
+    provider = str(payload.get("provider") or "baostock")
+    start = str(payload.get("start") or "2024-01-01")
+    end = str(payload.get("end") or "2024-12-31")
+    adjust = str(payload.get("adjust") or "none")
+    if not code:
+        raise HTTPException(400, "需要 code，例如 600519.SH")
+    try:
+        df = prov.load_kline(code, start, end, adjust=adjust, provider=provider)
+    except prov.ProviderError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(500, f"取数失败：{exc}") from exc
+    return {
+        "code": code, "provider": provider, "adjust": adjust,
+        "rows": int(len(df)),
+        "columns": list(df.columns),
+        "volume_unit": "手",
+        "bars": [{"date": i, **{c: (None if v != v else round(float(v), 4))
+                                for c, v in r.items()}}
+                 for i, r in df.tail(200).iterrows()],
+    }
 
 
 # ============================================================================

@@ -360,6 +360,50 @@ app/core/quote_bridge.py
    "指数无需复权"，用户查个股却在看不复权数据。
    A 股指数只在 `sh000xxx` / `sz399xxx` 命名空间里，深市 `000xxx` 是个股。
 
+### SDK 数据源适配层（providers.py）
+
+统一接口 `kline(code, start, end, adjust)` → DataFrame，6 个实现
+（Wind / iFinD / Tushare / AKShare / Baostock / 聚宽）。
+
+两个必须遵守的约定：
+
+1. **每个适配器都实现 `available() -> (ok, reason, hint)`**。
+   商业 SDK 的失败方式有五六种（没装包 / 终端没开 / 位数不对 / token 没配 /
+   额度用完），只抛 `ImportError` 用户没法排查。`hint` 写"怎么修"，
+   不是"哪里错了"。
+2. **`volume` 必须折算成手**。Wind/Baostock/iFinD/聚宽原始单位是**股**，
+   东财/Tushare/AKShare 是**手**。不归一的话换手率类因子差 100 倍，
+   而且**不会报任何错** —— 这是最难发现的一类 bug。
+   自洽校验：`volume × 100 × price ≈ amount`。
+
+### Python 策略执行（pystrategy/）
+
+三个文件的边界很清楚：
+
+| 文件 | 跑在哪 | 职责 |
+|---|---|---|
+| `iquant_api.py` | 子进程 | iQuant 兼容层（ContextInfo / order_shares / passorder） |
+| `worker.py` | 子进程 | 加载数据 → 逐 bar 回放 → 执行策略 → 写 result.json |
+| `sandbox.py` | 主进程 | 落临时文件、起进程、超时 kill、读结果 |
+
+**为什么必须隔进程**：用户策略是任意代码，`while True:` 会拖死整个服务，
+`sys.exit()` 会让所有用户断连。隔进程后超时 `kill()` 就能兜底。
+
+**三个容易被写错的语义**：
+
+1. **`is_last_bar()` 在回测里恒为 True**。iQuant 的语义是"当前这根是不是
+   已知的最新"，回测逐 bar 推进，每根都是。早先按 `barpos >= len-1` 实现，
+   导致策略只在最后一天交易、且最后一天的单没有次日可成交 →
+   **0 成交、收益恒 0**，看起来像策略失效。
+2. **成交价必须用次日开盘**。当日收盘价在收盘时才确定，策略在那时下单
+   不可能按它成交。用收盘价撮合会系统性高估收益。
+3. **胜率要按持仓成本算实现盈亏**。早先按"同日 buy/sell 比价"配对，
+   几乎永远配不上，`win_rate` 恒为 0。
+
+**安全边界（如实写在模块文档里）**：隔离了死循环/崩溃/内存，但
+**没有限制文件系统与网络访问**。本机单用户场景下真沙箱成本远大于收益，
+代价是"别运行来源不明的策略代码"。
+
 ### 与 iQuant 共存的隔离层（safe_fs.py）
 
 网站与客户端共用 `datadir`，所有读取必须经 `safe_fs.read_bytes()`，
