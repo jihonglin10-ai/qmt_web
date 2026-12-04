@@ -360,6 +360,27 @@ app/core/quote_bridge.py
    "指数无需复权"，用户查个股却在看不复权数据。
    A 股指数只在 `sh000xxx` / `sz399xxx` 命名空间里，深市 `000xxx` 是个股。
 
+### 与 iQuant 共存的隔离层（safe_fs.py）
+
+网站与客户端共用 `datadir`，所有读取必须经 `safe_fs.read_bytes()`，
+不允许任何模块自己 `Path.read_bytes()` —— 散落的读取点会让"限速"和"关闸"失效。
+
+三个设计点：
+
+1. **`DatadirDisabled` 与 `OSError` 要区别对待**。
+   `dat_reader.read_dat()` 把前者记成 `datadir_off:`，把后者记成 `read_fail:`；
+   上层据此给出不同提示。混成一个错误码会让用户排查错方向。
+2. **关闸时 `minute_meta` 必须短路**。它在读文件前先查 `safe_fs.enabled()`，
+   否则会沿用"未下载数据"的文案，把用户引到 iQuant 里白补一遍数据。
+   短路时显式调 `count_blocked()`，保证界面上「被拦截」不是恒 0。
+3. **降级链要写清楚**。`benchmark.load_series()` 在本地指数读不到时走在线源，
+   于是 `DATADIR_ACCESS=off` 下基准归因仍可用 —— 这是刻意保留的能力，
+   不是漏网的直读点。
+
+开关是**实例级全局设置**（`settings` 上的类属性），运行时 `POST /api/datadir/access`
+直接改、立即生效、不用重启。因为本项目没有 admin 账号，权限用 `AUTH` + 排除游客，
+而不是 `ADMIN`（挂 `ADMIN` 等于把开关锁死）。
+
 ### 高频数据层（intraday.py / minute_bt.py）
 
 三个粒度各走各的取数路径，**不要混用解析器**：

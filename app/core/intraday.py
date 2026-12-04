@@ -49,7 +49,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import settings
-from . import datasource
+from . import datasource, safe_fs
 from .dat_reader import BJ, INT32_U, _amt, _scale_for
 
 log = logging.getLogger(__name__)
@@ -104,7 +104,13 @@ def minute_path(code: str) -> Path | None:
 # ===========================================================================
 def _read_minute_dat(path: Path) -> pd.DataFrame:
     """解析 1 分钟 DAT，保留完整时间戳。"""
-    raw = path.read_bytes()
+    try:
+        raw = safe_fs.read_bytes(path)
+    except (safe_fs.DatadirDisabled, OSError) as exc:
+        # 分钟数据没有"导入数据集"这条退路，读不到就返回空表，
+        # 由 minute_meta() 把原因报给前端，而不是让整个请求 500。
+        log.info("分钟数据不可读 %s：%s", path, exc)
+        return pd.DataFrame()
     if len(raw) < 136:
         return pd.DataFrame()
     scale = _scale_for(path)
@@ -162,10 +168,20 @@ def load_minute_bars(code: str, limit: int | None = None) -> pd.DataFrame:
 
 def minute_meta(code: str) -> dict:
     """分钟数据的真实窗口 —— 前端必须照实显示，不能让人误以为有多年数据。"""
+    # ★ 开关关掉时必须单独说明。否则会沿用"未下载"的文案，
+    #   用户跑去 iQuant 补数据，补完还是看不到 —— 白折腾一遍。
+    if not safe_fs.enabled():
+        safe_fs.count_blocked()
+        return {"code": code, "bars": 0, "days": 0, "start": "", "end": "",
+                "available": False, "blocked": True,
+                "hint": "已禁止网站直读 iQuant datadir（数据体检页可改回「允许」）。"
+                        "分钟线目前只能来自本地目录，因此暂不可用；"
+                        "日线回测不受影响（读的是已导入的数据集副本）。"}
+
     df = load_minute_bars(code)
     if df.empty:
         return {"code": code, "bars": 0, "days": 0, "start": "", "end": "",
-                "available": False,
+                "available": False, "blocked": False,
                 "hint": "本机没有该标的的 1 分钟数据（iQuant 未下载或未导入）"}
     days = int(pd.Series(df.index.date).nunique())
     return {

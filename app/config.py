@@ -83,11 +83,26 @@ def _env_bool(key: str, default: bool = False) -> bool:
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _env_str(key: str, default: str = "") -> str:
+    raw = os.environ.get(key)
+    return raw.strip() if raw is not None else default
+
+
+def _env_float(key: str, default: float = 0.0) -> float:
+    raw = os.environ.get(key)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 class Settings:
     """应用级配置。所有路径均可用环境变量覆盖，便于从这台机器迁到服务器。"""
 
     APP_NAME: str = "QuantPulse"
-    VERSION: str = "1.5.0"
+    VERSION: str = "1.5.1"
 
     BASE_DIR: Path = BASE_DIR
     ENV_FILE: Path = BASE_DIR / ".env"
@@ -98,6 +113,18 @@ class Settings:
     KEY_DIR: Path = STORAGE_DIR / "keys"
     DB_PATH: Path = STORAGE_DIR / "quantpulse.db"
     STATIC_DIR: Path = BASE_DIR / "app" / "static"
+
+    # ------------------------------------------------------------------ 隔离
+    # 对 iQuant datadir 的直读策略。网站与国信客户端共用同一个数据目录，
+    # 无节制的读取会让平台变卡、甚至撞上客户端正在写的文件。
+    #
+    #   on  —— 允许读，但只读 + 并发上限 2 + 撞占用时重试（默认）
+    #   off —— 一律不读。已导入数据集的回测照常，只是不再碰磁盘
+    #
+    # 想彻底隔离：先导入数据集（复制到 STORAGE_DIR），再把它设成 off。
+    DATADIR_ACCESS: str = _env_str("QP_DATADIR_ACCESS", "on").lower()
+    # 两次读取之间的最小间隔（毫秒）。设 8~15 能明显给 iQuant 的 IO 让路。
+    DATADIR_MIN_INTERVAL_MS: float = _env_float("QP_DATADIR_MIN_INTERVAL_MS", 0.0)
 
     # ------------------------------------------------------------ 数据库
     DB_BACKEND: str = os.environ.get("QP_DB_BACKEND", "sqlite").strip().lower()

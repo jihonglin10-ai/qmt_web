@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 from pathlib import Path
 from typing import Any
@@ -26,8 +27,11 @@ from ..core import backtest as bt
 from ..core import benchmark as benchmark_mod
 from ..core import crypto, dataset, datasource, db, evaluate, expression
 from ..core import guest as guest_mod
+from ..core import safe_fs
 from ..core.auth import ADMIN, AUTH, MAYBE_AUTH, is_guest
 from ..tasks import progress_fn, submit
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api")
 
@@ -43,6 +47,8 @@ def health() -> dict:
         "db": h,
         "datadir": str(settings.IQUANT_DATADIR),
         "datadir_exists": settings.IQUANT_DATADIR.is_dir(),
+        # 与 iQuant 共用数据目录的隔离状态：模式 + 读取计数 + 重试/拦截次数
+        "datadir_access": safe_fs.stats(),
         "storage": str(settings.STORAGE_DIR),
     }
 
@@ -51,6 +57,46 @@ def health() -> dict:
 def reference(_u: dict | None = MAYBE_AUTH) -> dict:
     """表达式语言参考（前端手册页 & AI 提示词共用）。匿名可读。"""
     return ai_mod.field_reference()
+
+
+# ======================================================== datadir 隔离
+class DatadirAccessIn(BaseModel):
+    access: str = Field(..., max_length=8)          # on / off
+    min_interval_ms: float | None = Field(None, ge=0, le=500)
+
+
+@router.get("/datadir/access")
+def get_datadir_access(_u: dict = AUTH) -> dict:
+    """当前对 iQuant datadir 的访问策略与实时计数。"""
+    return safe_fs.stats()
+
+
+@router.post("/datadir/access")
+def set_datadir_access(payload: DatadirAccessIn, user: dict = AUTH) -> dict:
+    """运行期切换直读策略，不需要重启服务。
+
+    * `off` —— 一刀切禁读 datadir。已导入数据集的回测/因子照常，
+      只是不再碰磁盘。彻底避免与 iQuant 抢文件。
+    * `on`  —— 恢复读取（只读 + 并发上限 + 撞占用重试）。
+
+    `min_interval_ms` 用来给 iQuant 的 IO 让路：设 8~15 毫秒即可。
+
+    ★ 这里用 AUTH 而不是 ADMIN：本项目是单机自用定位，库里通常没有
+      admin 账号，挂 ADMIN 等于把开关锁死、谁都点不了。
+      代价是**这是实例级全局设置**（`settings` 上的类属性），
+      一个账号改了会影响同机所有账号 —— 所以只放行非游客。
+    """
+    if is_guest(user):
+        raise HTTPException(403, "游客账号不能修改本机的 datadir 访问策略")
+    mode = (payload.access or "").strip().lower()
+    if mode not in ("on", "off"):
+        raise HTTPException(400, "access 只能是 on 或 off")
+    settings.DATADIR_ACCESS = mode
+    if payload.min_interval_ms is not None:
+        settings.DATADIR_MIN_INTERVAL_MS = float(payload.min_interval_ms)
+    log.info("datadir 访问策略被 %s 改为 %s（间隔 %.1fms）",
+             user.get("username"), mode, settings.DATADIR_MIN_INTERVAL_MS)
+    return safe_fs.stats()
 
 
 # ============================================================ 认证

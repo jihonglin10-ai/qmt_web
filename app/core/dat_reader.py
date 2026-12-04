@@ -26,6 +26,8 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from . import safe_fs
+
 BJ = timezone(timedelta(hours=8))
 HDR = 72
 REC = 64
@@ -81,7 +83,10 @@ def read_dat(path: str | Path, code: str | None = None) -> tuple[pd.DataFrame, R
     stats = ReadStats(code=code)
 
     try:
-        raw = p.read_bytes()
+        raw = safe_fs.read_bytes(p)
+    except safe_fs.DatadirDisabled as exc:
+        stats.errors.append(f"datadir_off:{exc}")
+        return _empty(), stats
     except OSError as exc:
         stats.errors.append(f"read_fail:{exc}")
         return _empty(), stats

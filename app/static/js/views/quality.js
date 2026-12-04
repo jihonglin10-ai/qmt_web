@@ -71,6 +71,73 @@ export async function renderQuality(view, { state }) {
   }
   view.append(pitCard);
 
+  /* ---------------- 与 iQuant 的隔离状态 ----------------
+     ★ 这一块的价值在"看得见"：网站和国信客户端共用同一个 datadir，
+       用户需要能确认"网站到底有没有在碰我的数据目录"，以及一键收手。 */
+  const isoCard = el('div', { class: 'card rise mb12' });
+  const isoBody = el('div', { class: 'small faint', text: '检测中…' });
+  isoCard.append(
+    el('div', { class: 'card-head' },
+      el('div', {},
+        el('div', { class: 'card-title', text: '与 iQuant 的隔离' }),
+        el('div', { class: 'card-desc',
+          text: '网站和国信客户端共用同一个数据目录。这里控制网站能不能直接读它——'
+              + '关掉之后已导入的数据集照常回测，只是不再碰磁盘。' })),
+      el('span', { class: 'tag dim', text: 'datadir' })),
+    isoBody);
+  view.append(isoCard);
+
+  async function paintIso() {
+    isoBody.innerHTML = '';
+    let st = null;
+    try {
+      st = await API.get('/datadir/access');
+    } catch (e) {
+      isoBody.append(el('div', { class: 'small neg', text: '读取失败：' + e.message }));
+      return;
+    }
+    const on = st.access !== 'off';
+    isoBody.append(
+      el('div', { class: 'grid g4' },
+        metric('直读策略', on ? '允许（只读）' : '已禁止', on ? 'cy' : 'yl',
+          on ? '并发上限 2' : '回测只读已导入副本'),
+        metric('成功读取', fmt.int(st.reads), '', `累计 ${fmt.money(st.bytes)}`),
+        metric('撞占用重试', fmt.int(st.retries), st.retries > 0 ? 'yl' : '',
+          st.retries > 0 ? '多为客户端正在写文件' : '无冲突'),
+        metric('被拦截', fmt.int(st.blocked), st.blocked > 0 ? 'yl' : '',
+          st.failures > 0 ? `失败 ${st.failures} 次` : '无失败')),
+      el('div', { class: 'flex gap8 mt12' },
+        el('button', {
+          class: 'btn sm ' + (on ? 'ghost' : 'mg'),
+          text: on ? '彻底禁止直读（推荐长期这样）' : '恢复允许直读',
+          onclick: async ev => {
+            const btn = ev.target;
+            btn.disabled = true;
+            try {
+              await API.post('/datadir/access', { access: on ? 'off' : 'on' });
+              toastOk(on ? '已禁止直读 datadir' : '已恢复读取');
+              paintIso();
+            } catch (e) {
+              toastErr(e.message);
+            } finally { btn.disabled = false; }
+          },
+        }),
+        el('button', {
+          class: 'btn sm ghost', text: '让 IO 让路（8ms 间隔）',
+          onclick: async () => {
+            try {
+              await API.post('/datadir/access', { access: 'on', min_interval_ms: 8 });
+              toastOk('已限制为每 8ms 最多读一次');
+              paintIso();
+            } catch (e) { toastErr(e.message); }
+          },
+        })),
+      el('div', { class: 'faint xs mt8',
+        text: '若 iQuant 报"数据被占用"或明显变卡，先点"让 IO 让路"；'
+            + '想彻底脱钩就禁止直读，代价是分钟线等尚未导入的数据将不可用。' }));
+  }
+  await paintIso();
+
   if (!ds) {
     view.append(el('div', { class: 'card' },
       el('div', { class: 'empty' },
